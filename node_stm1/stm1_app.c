@@ -1,0 +1,627 @@
+#include "stm1_app.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "hal_board.h"
+#include "hal_lcd_nb.h"
+#include "pinmap_3node.h"
+#include "pkt_codec.h"
+#include "theremin_core.h"
+#include "ui_view.h"
+
+hal_uart_link_t g_link_i; /* USART1 <-> STM2-I */
+hal_uart_link_t g_link_o; /* USART6 <-> STM2-O */
+
+static TIM_HandleTypeDef s_htim1_buz1;
+static TIM_HandleTypeDef s_htim3_buz2;
+static TIM_HandleTypeDef s_htim4_buz3;
+
+static link_peer_fsm_t   s_peer_i;
+static link_peer_fsm_t   s_peer_o;
+static pkt_ctrl_tx_t     s_ctrl_i;
+static pkt_ctrl_tx_t     s_ctrl_o;
+static uint8_t           s_seq_i = 0U;
+static uint8_t           s_seq_o = 0U;
+static uint8_t           s_next_session_id = 1U;
+
+static theremin_state_t  s_core;
+static theremin_out_t    s_out;
+static float             s_latest_raw_mm[CORE_N_CH];
+static bool              s_have_sensor_frame = false;
+
+static ui_lcd_ctx_t      s_lcd;
+static bool              s_diag_mode = false;
+static uint8_t           s_diag_sub = 0U;
+static bool              s_sim_inject = false;
+
+static uint32_t          s_last_step_ms = 0U;
+static uint32_t          s_last_hb_ms = 0U;
+static uint32_t          s_last_log_ms = 0U;
+static uint32_t          s_jingle_start_ms = 0U;
+static bool              s_jingle_active = false;
+
+/* 24x8 Dot-Matrix framebuffer scanned at 1 kHz inside TIM2 ISR via direct CMSIS SPI2 */
+static volatile uint8_t  s_dot_cols[DOT_NUM_COLS];
+static volatile uint8_t  s_dot_scan_row = 0U;
+
+/* ============================================================================
+ * 1. Direct CMSIS SPI2 (PB13 SCK, PB15 MOSI, PB12 STCP) -> 74HC595 x 4
+ *    Zero dependency on stm32f4xx_hal_spi.c; 4-byte shift = ~5.1 us @ 6.25 MHz.
+ * ============================================================================ */
+static void dot_spi2_init(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_SPI2_CLK_ENABLE();
+
+    /* PB13 (SCK -> SHCP), PB15 (MOSI -> DS) */
+    gpio.Pin       = DOT_SCK_PIN | DOT_MOSI_PIN;
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_NOPULL;
+    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Alternate = DOT_SPI_AF;
+    HAL_GPIO_Init(GPIOB, &gpio);
+
+    /* PB12 (STCP Latch) */
+    HAL_GPIO_WritePin(DOT_LATCH_PORT, DOT_LATCH_PIN, GPIO_PIN_RESET);
+    gpio.Pin   = DOT_LATCH_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(DOT_LATCH_PORT, &gpio);
+
+    /* SPI2 Master, APB1=50 MHz / 8 = 6.25 MHz (BR=010), 8-bit MSB first, SSM=1, SSI=1 */
+    SPI2->CR1 = 0U;
+    SPI2->CR2 = 0U;
+    SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_BR_1 | SPI_CR1_SSM | SPI_CR1_SSI;
+    SPI2->CR1 |= SPI_CR1_SPE;
+}
+
+static void dot_spi2_shift4_isr(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3)
+{
+    const uint8_t bytes[4] = { b0, b1, b2, b3 };
+    uint32_t i;
+
+    for (i = 0U; i < 4U; ++i) {
+        while ((SPI2->SR & SPI_SR_TXE) == 0U) {
+        }
+        *((volatile uint8_t *)&SPI2->DR) = bytes[i];
+    }
+    while ((SPI2->SR & SPI_SR_BSY) != 0U) {
+    }
+
+    /* Latch 74HC595 STCP rising edge */
+    DOT_LATCH_PORT->BSRR = DOT_LATCH_PIN;
+    __NOP();
+    __NOP();
+    DOT_LATCH_PORT->BSRR = (uint32_t)DOT_LATCH_PIN << 16U;
+}
+
+void stm1_on_1ms_tick(uint32_t tick_ms)
+{
+    uint8_t row = s_dot_scan_row;
+    uint8_t row_mask = (uint8_t)(1U << row);
+    uint8_t col_bytes[3] = { 0U, 0U, 0U };
+    uint8_t c;
+
+    (void)tick_ms;
+
+    for (c = 0U; c < DOT_NUM_COLS; ++c) {
+        if ((s_dot_cols[c] & row_mask) != 0U) {
+            col_bytes[c >> 3U] |= (uint8_t)(1U << (c & 7U));
+        }
+    }
+
+#if (DOT_ROW_ACTIVE_HIGH == 0U)
+    row_mask = (uint8_t)(~row_mask);
+#endif
+#if (DOT_COL_ACTIVE_LOW == 1U)
+    col_bytes[0] = (uint8_t)(~col_bytes[0]);
+    col_bytes[1] = (uint8_t)(~col_bytes[1]);
+    col_bytes[2] = (uint8_t)(~col_bytes[2]);
+#endif
+
+    /* Daisy-chain shift order: furthest chip (row driver) first, then panels 2, 1, 0 */
+    dot_spi2_shift4_isr(row_mask, col_bytes[2], col_bytes[1], col_bytes[0]);
+    s_dot_scan_row = (uint8_t)((row + 1U) & 0x07U);
+}
+
+/* ============================================================================
+ * 2. 3x Independent Hardware-Timer Passive Coil Buzzers (TIM1/TIM3/TIM4)
+ *    ARPE=1 + safe CNT clamp + CCR1=0 (LOW = 0 mA DC coil idle current)
+ * ============================================================================ */
+static void buzzer_timer_init_one(TIM_HandleTypeDef *htim,
+                                  TIM_TypeDef *inst,
+                                  GPIO_TypeDef *port,
+                                  uint16_t pin,
+                                  uint8_t af)
+{
+    GPIO_InitTypeDef gpio = {0};
+    TIM_OC_InitTypeDef oc = {0};
+
+    gpio.Pin       = pin;
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_NOPULL;
+    gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
+    gpio.Alternate = af;
+    HAL_GPIO_Init(port, &gpio);
+
+    htim->Instance               = inst;
+    htim->Init.Prescaler         = BUZZER_TIM_PSC;
+    htim->Init.CounterMode       = TIM_COUNTERMODE_UP;
+    htim->Init.Period            = 1000U;
+    htim->Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
+    htim->Init.RepetitionCounter = 0U;
+    htim->Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+    if (HAL_TIM_PWM_Init(htim) != HAL_OK) {
+        hal_board_error_handler();
+    }
+
+    oc.OCMode     = TIM_OCMODE_PWM1;
+    oc.Pulse      = 0U; /* Start muted (0 V LOW -> 0 mA coil current) */
+    oc.OCPolarity = TIM_OCPOLARITY_HIGH;
+    oc.OCFastMode = TIM_OCFAST_DISABLE;
+    if (HAL_TIM_PWM_ConfigChannel(htim, &oc, TIM_CHANNEL_1) != HAL_OK) {
+        hal_board_error_handler();
+    }
+
+    (void)HAL_TIM_PWM_Start(htim, TIM_CHANNEL_1);
+    if (inst == TIM1) {
+        __HAL_TIM_MOE_ENABLE(htim);
+    }
+}
+
+static void buzzers_init(void)
+{
+    __HAL_RCC_TIM1_CLK_ENABLE();
+    __HAL_RCC_TIM3_CLK_ENABLE();
+    __HAL_RCC_TIM4_CLK_ENABLE();
+
+    buzzer_timer_init_one(&s_htim1_buz1, BUZ1_TIM, BUZ1_PORT, BUZ1_PIN, BUZ1_AF);
+    buzzer_timer_init_one(&s_htim3_buz2, BUZ2_TIM, BUZ2_PORT, BUZ2_PIN, BUZ2_AF);
+    buzzer_timer_init_one(&s_htim4_buz3, BUZ3_TIM, BUZ3_PORT, BUZ3_PIN, BUZ3_AF);
+}
+
+static void buzzer_set_voice(TIM_HandleTypeDef *htim, uint16_t freq_hz)
+{
+    if (freq_hz < BUZZER_FREQ_MIN_HZ || freq_hz > BUZZER_FREQ_MAX_HZ) {
+        __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, 0U);
+        return;
+    }
+
+    uint32_t arr = (BUZZER_TIM_CLK_HZ / (uint32_t)freq_hz);
+    if (arr > 1U) {
+        arr -= 1U;
+    }
+    if (arr > 65535U) {
+        arr = 65535U;
+    }
+
+    __HAL_TIM_SET_AUTORELOAD(htim, arr);
+    __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, (arr + 1U) >> 1U);
+    if (__HAL_TIM_GET_COUNTER(htim) >= arr) {
+        __HAL_TIM_SET_COUNTER(htim, 0U);
+    }
+}
+
+static void buzzers_apply(const uint16_t hz[3])
+{
+    buzzer_set_voice(&s_htim1_buz1, hz[0]);
+    buzzer_set_voice(&s_htim3_buz2, hz[1]);
+    buzzer_set_voice(&s_htim4_buz3, hz[2]);
+}
+
+/* ============================================================================
+ * 3. Protocol Helpers (Hub -> STM2-I / STM2-O)
+ * ============================================================================ */
+static void send_ack(hal_uart_link_t *link, uint8_t *seq_ctr, uint8_t session_id,
+                     uint8_t acked_seq, uint8_t acked_type)
+{
+    pkt_frame_t f = {0};
+    pkt_ack_t ack = {0};
+
+    ack.acked_seq  = acked_seq;
+    ack.acked_type = acked_type;
+    ack.status     = 0U;
+    ack.node_id    = (uint8_t)NODE_ID_STM1;
+
+    f.qos        = PKT_QOS_CONTROL;
+    f.type       = PKT_TYPE_ACK;
+    f.seq        = (*seq_ctr)++;
+    f.session_id = session_id;
+    pkt_pack_ack(&ack, f.payload);
+    (void)hal_uart_link_send_frame(link, &f);
+}
+
+static void send_heartbeat(hal_uart_link_t *link, uint8_t *seq_ctr, const link_peer_fsm_t *peer)
+{
+    pkt_frame_t f = {0};
+    pkt_heartbeat_t hb = {0};
+
+    hb.node_id    = (uint8_t)NODE_ID_STM1;
+    hb.state      = (uint8_t)peer->state;
+    hb.boot_nonce = peer->local_nonce;
+    hb.rx_err_cnt = (uint8_t)(link->parser.crc_err_count & 0xFFU);
+    hb.flags      = s_diag_mode ? 1U : 0U;
+
+    f.qos        = PKT_QOS_STREAM;
+    f.type       = PKT_TYPE_HEARTBEAT;
+    f.seq        = (*seq_ctr)++;
+    f.session_id = peer->session_id;
+    pkt_pack_heartbeat(&hb, f.payload);
+    (void)hal_uart_link_send_frame(link, &f);
+}
+
+static void issue_bind_grant(uint32_t now_ms)
+{
+    pkt_frame_t f = {0};
+    pkt_bind_grant_t gr = {0};
+
+    gr.grant_flags = 1U;
+    gr.scale_mode  = (uint8_t)s_core.cfg.scale_mode;
+    gr.hub_nonce   = s_peer_i.local_nonce;
+    gr.ceiling_mm  = (uint16_t)(s_core.cfg.h_max_mm + 100.0f);
+
+    /* Send to STM2-I */
+    f.qos        = PKT_QOS_CONTROL;
+    f.type       = PKT_TYPE_BIND_GRANT;
+    f.seq        = s_seq_i++;
+    f.session_id = s_peer_i.session_id;
+    pkt_pack_bind_grant(&gr, f.payload);
+    pkt_ctrl_tx_arm(&s_ctrl_i, &f, now_ms);
+    (void)hal_uart_link_send_frame(&g_link_i, &f);
+
+    /* Send to STM2-O */
+    f.seq        = s_seq_o++;
+    f.session_id = s_peer_o.session_id;
+    pkt_ctrl_tx_arm(&s_ctrl_o, &f, now_ms);
+    (void)hal_uart_link_send_frame(&g_link_o, &f);
+
+    /* Start non-blocking 3-note bind confirmation jingle */
+    s_jingle_active = true;
+    s_jingle_start_ms = now_ms;
+    hal_log_printf("$EXP4,BIND_GRANT,ms=%lu,sid=%u\r\n",
+                   (unsigned long)now_ms, (unsigned)s_peer_i.session_id);
+}
+
+static void broadcast_mode_sync(uint32_t now_ms)
+{
+    pkt_frame_t f = {0};
+    pkt_mode_sync_t ms = {0};
+
+    ms.scale_mode   = (uint8_t)s_core.cfg.scale_mode;
+    ms.wave_preset  = (uint8_t)s_core.cfg.wave_preset;
+    ms.octave_shift = s_core.cfg.octave_shift;
+    ms.ceiling_mm   = (uint16_t)(s_core.cfg.h_max_mm + 100.0f);
+    ms.flags        = 0U;
+
+    f.qos        = PKT_QOS_CONTROL;
+    f.type       = PKT_TYPE_MODE_SYNC;
+    f.seq        = s_seq_o++;
+    f.session_id = s_peer_o.session_id;
+    pkt_pack_mode_sync(&ms, f.payload);
+    pkt_ctrl_tx_arm(&s_ctrl_o, &f, now_ms);
+    (void)hal_uart_link_send_frame(&g_link_o, &f);
+}
+
+static link_state_t compute_hub_state(void)
+{
+    if (s_peer_i.state == LINK_STATE_SAFE_HOLD || s_peer_o.state == LINK_STATE_SAFE_HOLD) {
+        return LINK_STATE_SAFE_HOLD;
+    }
+    if (s_peer_i.state == LINK_STATE_BOUND_RUN && s_peer_o.state == LINK_STATE_BOUND_RUN) {
+        return LINK_STATE_BOUND_RUN;
+    }
+    if (s_peer_i.state == LINK_STATE_READY_WAIT || s_peer_o.state == LINK_STATE_READY_WAIT) {
+        return LINK_STATE_READY_WAIT;
+    }
+    if (s_peer_i.state == LINK_STATE_LINKED || s_peer_o.state == LINK_STATE_LINKED) {
+        return LINK_STATE_LINKED;
+    }
+    return LINK_STATE_BOOT;
+}
+
+static void handle_peer_rx(hal_uart_link_t *link,
+                           link_peer_fsm_t *peer,
+                           pkt_ctrl_tx_t *ctrl,
+                           uint8_t *seq_ctr,
+                           bool is_input_peer,
+                           uint32_t now_ms)
+{
+    pkt_frame_t f;
+
+    while (hal_uart_link_poll_frame(link, &f)) {
+        if (f.qos == PKT_QOS_CONTROL && f.type != PKT_TYPE_ACK) {
+            send_ack(link, seq_ctr, peer->session_id, f.seq, f.type);
+        }
+
+        switch (f.type) {
+        case PKT_TYPE_HEARTBEAT: {
+            pkt_heartbeat_t hb;
+            pkt_unpack_heartbeat(f.payload, &hb);
+            link_peer_on_heartbeat(peer, &hb, f.session_id, now_ms);
+            break;
+        }
+        case PKT_TYPE_READY_IND: {
+            pkt_ready_ind_t ind;
+            pkt_unpack_ready_ind(f.payload, &ind);
+            link_peer_on_ready_ind(peer, &ind, now_ms);
+            if (is_input_peer && ind.ceiling_mm >= 320U && ind.ceiling_mm <= 600U) {
+                theremin_core_set_ceiling_mm(&s_core, (float)ind.ceiling_mm);
+            }
+            if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, false, &s_next_session_id)) {
+                issue_bind_grant(now_ms);
+            }
+            break;
+        }
+        case PKT_TYPE_ACK: {
+            pkt_ack_t ack;
+            pkt_unpack_ack(f.payload, &ack);
+            (void)pkt_ctrl_tx_on_ack(ctrl, ack.acked_seq, ack.acked_type);
+            break;
+        }
+        case PKT_TYPE_SENSOR_6CH:
+            if (is_input_peer) {
+                pkt_sensor_6ch_t s6;
+                uint32_t i;
+                pkt_unpack_sensor_6ch(f.payload, &s6);
+                link_peer_on_stream_rx(peer, f.session_id, now_ms);
+                for (i = 0U; i < CORE_N_CH; ++i) {
+                    s_latest_raw_mm[i] = (float)s6.dist_mm[i];
+                }
+                s_have_sensor_frame = true;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void stm1_app_init(void)
+{
+    uint32_t i;
+    uint16_t nonce;
+    theremin_cfg_t cfg = theremin_default_cfg();
+
+    s_diag_mode = hal_boot_diag_requested();
+
+    for (i = 0U; i < CORE_N_CH; ++i) {
+        s_latest_raw_mm[i] = CORE_EMPTY_MM;
+    }
+
+    theremin_core_init(&s_core, &cfg);
+    dot_spi2_init();
+    buzzers_init();
+
+    hal_uart_link_init_usart1(&g_link_i);
+    hal_uart_link_init_usart6(&g_link_o);
+
+    nonce = hal_make_boot_nonce((uint8_t)NODE_ID_STM1);
+    link_peer_init(&s_peer_i, (uint8_t)NODE_ID_STM1, nonce);
+    link_peer_init(&s_peer_o, (uint8_t)NODE_ID_STM1, nonce);
+    pkt_ctrl_tx_init(&s_ctrl_i);
+    pkt_ctrl_tx_init(&s_ctrl_o);
+
+    (void)hal_lcd_nb_init(&g_hi2c1, &s_lcd);
+    hal_log_printf("$BOOT,STM1,nonce=%u,diag=%u,lcd=%u\r\n",
+                   (unsigned)nonce, s_diag_mode ? 1U : 0U,
+                   hal_lcd_nb_is_online() ? 1U : 0U);
+}
+
+static void run_hw_diag(uint32_t now_ms)
+{
+    static const uint16_t kDiagNotes[3] = { 262U, 330U, 392U };
+    uint16_t hz[3] = { 0U, 0U, 0U };
+    uint8_t dot_buf[DOT_NUM_COLS];
+    char r0[17];
+    char r1[17];
+
+    if (hal_btn_pop(BTN_IDX_UP) == UI_BTN_EVT_SHORT) {
+        s_diag_sub = (uint8_t)((s_diag_sub + 1U) % 4U);
+    }
+    if (hal_btn_pop(BTN_IDX_DOWN) == UI_BTN_EVT_SHORT) {
+        s_diag_sub = (uint8_t)((s_diag_sub + 3U) % 4U);
+    }
+    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_LONG_PRESS) {
+        s_diag_mode = false;
+        buzzers_apply(hz);
+        return;
+    }
+
+    if (s_diag_sub < 3U) {
+        hz[s_diag_sub] = kDiagNotes[s_diag_sub];
+    } else {
+        hz[0] = 262U; hz[1] = 330U; hz[2] = 392U;
+    }
+    buzzers_apply(hz);
+
+    theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+    memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+
+    ui_format_diag((uint8_t)NODE_ID_STM1, s_diag_sub,
+                   (s_diag_sub < 3U) ? "BUZ+DOT SWEEP   " : "3-VOICE CHORD   ",
+                   r0, r1);
+    hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
+}
+
+void stm1_app_run(void)
+{
+    uint32_t now_ms = hal_tick_ms();
+    uint8_t rx_cmd;
+    pkt_frame_t retry_f;
+    link_state_t hub_state;
+    char r0[17];
+    char r1[17];
+
+    if (s_diag_mode) {
+        run_hw_diag(now_ms);
+        return;
+    }
+
+    /* 1. Poll USART1 (STM2-I) & USART6 (STM2-O) DMA rings */
+    handle_peer_rx(&g_link_i, &s_peer_i, &s_ctrl_i, &s_seq_i, true, now_ms);
+    handle_peer_rx(&g_link_o, &s_peer_o, &s_ctrl_o, &s_seq_o, false, now_ms);
+    hal_uart_link_pump_tx(&g_link_i);
+    hal_uart_link_pump_tx(&g_link_o);
+
+    /* 2. Control-QoS Retries (15 ms x 3) */
+    if (pkt_ctrl_tx_poll_retry(&s_ctrl_i, now_ms, &retry_f)) {
+        (void)hal_uart_link_send_frame(&g_link_i, &retry_f);
+    }
+    if (pkt_ctrl_tx_poll_retry(&s_ctrl_o, now_ms, &retry_f)) {
+        (void)hal_uart_link_send_frame(&g_link_o, &retry_f);
+    }
+
+    /* 3. Watchdog Tick (300 ms -> SAFE_HOLD fail-closed) */
+    if (link_peer_tick(&s_peer_i, now_ms)) {
+        hal_log_printf("$EXP4,SAFE_HOLD,peer=I,ms=%lu\r\n", (unsigned long)now_ms);
+    }
+    if (link_peer_tick(&s_peer_o, now_ms)) {
+        hal_log_printf("$EXP4,SAFE_HOLD,peer=O,ms=%lu\r\n", (unsigned long)now_ms);
+    }
+
+    /* 4. Periodic 100 ms Heartbeat + LD2 Blink */
+    if ((uint32_t)(now_ms - s_last_hb_ms) >= PKT_HEARTBEAT_PERIOD_MS) {
+        s_last_hb_ms = now_ms;
+        send_heartbeat(&g_link_i, &s_seq_i, &s_peer_i);
+        send_heartbeat(&g_link_o, &s_seq_o, &s_peer_o);
+        hal_led_toggle();
+    }
+
+    /* 5. Buttons & PC Serial Commands */
+    if (hal_btn_pop(BTN_IDX_MODE) == UI_BTN_EVT_SHORT) {
+        scale_mode_t next = (scale_mode_t)((s_core.cfg.scale_mode + 1U) % SCALE_MODE_COUNT);
+        theremin_core_set_mode(&s_core, next, s_core.cfg.wave_preset, s_core.cfg.octave_shift);
+        broadcast_mode_sync(now_ms);
+    }
+    if (hal_btn_pop(BTN_IDX_UP) == UI_BTN_EVT_SHORT) {
+        wave_preset_t next = (wave_preset_t)((s_core.cfg.wave_preset + 1U) % WAVE_PRESET_COUNT);
+        theremin_core_set_mode(&s_core, s_core.cfg.scale_mode, next, s_core.cfg.octave_shift);
+        broadcast_mode_sync(now_ms);
+    }
+    if (hal_btn_pop(BTN_IDX_DOWN) == UI_BTN_EVT_SHORT) {
+        int8_t oct = (s_core.cfg.octave_shift >= 1) ? -1 : (int8_t)(s_core.cfg.octave_shift + 1);
+        theremin_core_set_mode(&s_core, s_core.cfg.scale_mode, s_core.cfg.wave_preset, oct);
+        broadcast_mode_sync(now_ms);
+    }
+    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_LONG_PRESS) {
+        if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
+            issue_bind_grant(now_ms);
+        }
+    }
+
+    while (hal_log_pop_rx_byte(&rx_cmd)) {
+        if (rx_cmd == 'S' || rx_cmd == 's') {
+            s_sim_inject = !s_sim_inject;
+            hal_log_printf("$SIM,enabled=%u\r\n", s_sim_inject ? 1U : 0U);
+        } else if (rx_cmd == 'B' || rx_cmd == 'b') {
+            if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
+                issue_bind_grant(now_ms);
+            }
+        }
+    }
+
+    /* 6. 50 Hz (20 ms) Real-Time Core Step -> Buzzers + Dot Matrix + STM2-O Servo Stream */
+    hub_state = compute_hub_state();
+    if ((uint32_t)(now_ms - s_last_step_ms) >= 20U) {
+        uint32_t cyc_start = hal_cycles_now();
+        bool armed = (hub_state == LINK_STATE_BOUND_RUN) || s_sim_inject;
+        float input_mm[CORE_N_CH];
+        uint8_t dot_buf[DOT_NUM_COLS];
+        uint32_t i;
+
+        s_last_step_ms = now_ms;
+
+        if (s_sim_inject) {
+            float phase = (float)(now_ms % 4000U) * (6.283185f / 4000.0f);
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                input_mm[i] = CORE_EMPTY_MM;
+            }
+            input_mm[1] = 200.0f + 60.0f * sinf(phase);
+            input_mm[4] = 240.0f - 60.0f * sinf(phase);
+        } else {
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                input_mm[i] = s_have_sensor_frame ? s_latest_raw_mm[i] : CORE_EMPTY_MM;
+            }
+        }
+
+        theremin_core_step(&s_core, input_mm, armed, &s_out);
+
+        /* Non-blocking bind confirmation jingle overrides audio for 210 ms */
+        if (s_jingle_active) {
+            uint32_t dt = (uint32_t)(now_ms - s_jingle_start_ms);
+            uint16_t jhz[3] = { 0U, 0U, 0U };
+            if (dt < 70U) {
+                jhz[0] = 523U;
+            } else if (dt < 140U) {
+                jhz[0] = 523U; jhz[1] = 659U;
+            } else if (dt < 210U) {
+                jhz[0] = 523U; jhz[1] = 659U; jhz[2] = 784U;
+            } else {
+                s_jingle_active = false;
+            }
+            if (s_jingle_active) {
+                buzzers_apply(jhz);
+            } else {
+                buzzers_apply(s_out.voices_hz);
+            }
+        } else {
+            buzzers_apply(s_out.voices_hz);
+        }
+
+        theremin_render_dot24x8(&s_out, hub_state, now_ms, false, dot_buf);
+        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+
+        /* Stream SERVO_6CH to STM2-O */
+        {
+            pkt_frame_t sf = {0};
+            pkt_servo_6ch_t s6 = {0};
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                s6.pulse_us[i] = s_out.servo_u16[i];
+            }
+            s6.armed = armed ? 1U : 0U;
+            s6.wave_preset = (uint8_t)(s_core.cfg.wave_preset & 0x01U);
+
+            sf.qos        = PKT_QOS_STREAM;
+            sf.type       = PKT_TYPE_SERVO_6CH;
+            sf.seq        = s_seq_o++;
+            sf.session_id = s_peer_o.session_id;
+            pkt_pack_servo_6ch(&s6, sf.payload);
+            (void)hal_uart_link_send_frame(&g_link_o, &sf);
+        }
+
+        /* 10 Hz CSV Experiment Telemetry on USART2 */
+        if ((uint32_t)(now_ms - s_last_log_ms) >= 100U) {
+            uint32_t exec_us = hal_cycles_to_us(hal_cycles_now() - cyc_start);
+            s_last_log_ms = now_ms;
+            hal_log_printf("$EXP,ms=%lu,st=%u,us=%lu,h=%u,bin=%d,s0=%u,s5=%u,errI=%lu,errO=%lu\r\n",
+                           (unsigned long)now_ms,
+                           (unsigned)hub_state,
+                           (unsigned long)exec_us,
+                           (unsigned)s_out.active_hands,
+                           (int)s_out.lead_bin,
+                           (unsigned)s_out.servo_u16[0],
+                           (unsigned)s_out.servo_u16[5],
+                           (unsigned long)g_link_i.parser.crc_err_count,
+                           (unsigned long)g_link_o.parser.crc_err_count);
+        }
+    }
+
+    /* 7. Non-Blocking Incremental LCD Refresh (<= 10 Hz, <= 4 dirty chars/pass) */
+    {
+        uint8_t h1_ch = (s_out.active_hands >= 1U) ? (uint8_t)(rintf(s_out.hand[0].x_pos) + 1.0f) : 0U;
+        uint8_t h1_cm = (s_out.active_hands >= 1U) ? (uint8_t)(s_out.hand[0].d_min_mm / 10.0f) : 0U;
+        uint8_t h2_ch = (s_out.active_hands >= 2U) ? (uint8_t)(rintf(s_out.hand[1].x_pos) + 1.0f) : 0U;
+        uint8_t h2_cm = (s_out.active_hands >= 2U) ? (uint8_t)(s_out.hand[1].d_min_mm / 10.0f) : 0U;
+
+        ui_format_stm1(hub_state, s_peer_i.state, s_peer_o.state,
+                       s_core.cfg.scale_mode, s_out.note_name,
+                       s_out.active_hands, h1_ch, h1_cm, h2_ch, h2_cm,
+                       r0, r1);
+        hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
+    }
+}

@@ -1,0 +1,41 @@
+# Build & compiled artifacts
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.su
+*.cyclo
+
+# Local scratch, temporary handoffs & IDE files
+.tmp/
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python caches & captured live serial logs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+experiments/hw_e3_capture/
+
+# Local-only tooling, lab SSH scripts & internal workspace artifacts
+GEMINI.md
+scripts/cross_build_remote.py
+scripts/sync_vendor_from_lab.py
+scripts/verify_c99_parity.py
+docs/beot-plan-v2.2.md
+docs/system-architecture-memo.md
+experiments/tf_20261214_theremin_wave/
+experiments/ef_20261214_portfolio_bench/

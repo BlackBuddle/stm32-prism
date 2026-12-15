@@ -1,0 +1,11 @@
+PRISM (stm32-prism)
+Copyright (C) 2026 BlackBuddle
+
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+See LICENSE for the full license text.
+
+Third-Party Components:
+- vendor/Drivers/CMSIS/: ARM CMSIS headers and device files (Apache-2.0),
+  governed by vendor/Drivers/CMSIS/LICENSE.txt.
+- vendor/Drivers/STM32F4xx_HAL_Driver/: STMicroelectronics STM32CubeF4 HAL
+  drivers (BSD-3-Clause), governed by vendor/Drivers/STM32F4xx_HAL_Driver/LICENSE.txt.

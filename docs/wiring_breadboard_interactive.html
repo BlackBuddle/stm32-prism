@@ -1,0 +1,2362 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>STM32F411RE 3-Node Breadboard Wiring Workbench</title>
+<style>
+:root {
+  --bg-0: #0b0e14;
+  --bg-1: #111620;
+  --bg-2: #171e2b;
+  --bg-3: #1e2738;
+  --border-hairline: #263042;
+  --border-strong: #3a475e;
+  --fg-1: #e6edf3;
+  --fg-2: #9aa7b8;
+  --fg-muted: #768499;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --ok: #3fb950;
+  --warn: #d29922;
+  --err: #f85149;
+
+  /* Semantic wire palette */
+  --w-pwr: #e05252;
+  --w-gnd: #4a90d9;
+  --w-uart: #2bb6a8;
+  --w-trig: #d6a336;
+  --w-echo: #52b788;
+  --w-pwm: #e07a3d;
+  --w-audio: #d96b94;
+  --w-spi: #5b9bd5;
+  --w-i2c: #8cb369;
+  --w-btn: #a492d1;
+
+  /* Physical component surfaces */
+  --bb-body: #ebe6d8;
+  --bb-border: #b8b09c;
+  --bb-ravine: #d7d0be;
+  --bb-hole: #1b2029;
+  --bb-strip-hi: rgba(59, 130, 246, 0.36);
+  --pcb-white: #e8edf2;
+  --pcb-border: #8fa0b5;
+  --pin-male: #e5b84b;
+  --pin-female-bg: #111620;
+  --pin-female-stroke: #cbd5e1;
+
+  --font-sans: 'Pretendard', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Consolas', 'D2Coding', monospace;
+  --r-ctrl: 6px;
+  --r-card: 8px;
+  --t-fast: 120ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-0);
+  color: var(--fg-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: keep-all;
+  color-scheme: dark;
+}
+
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+button, input {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--fg-1);
+}
+button {
+  background: var(--bg-2);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-ctrl);
+  padding: 5px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--t-fast), border-color var(--t-fast);
+}
+button:hover { background: var(--bg-3); border-color: var(--border-strong); }
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button[aria-pressed="true"], button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+/* Outer workbench grid */
+.app-shell {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Top header */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.brand h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.brand-sub {
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.seg-group {
+  display: inline-flex;
+  background: var(--bg-0);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-ctrl);
+  padding: 2px;
+  gap: 2px;
+}
+.seg-group button {
+  border: none;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.seg-group button.active {
+  background: var(--bg-3);
+  border: 1px solid var(--accent);
+}
+.seg-label {
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+/* View tabs & category filter bar */
+.subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.legend-inline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.glyph-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.glyph-m {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  background: var(--pin-male);
+  border: 1px solid #8a6b1d;
+}
+.glyph-f {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  background: var(--pin-female-bg);
+  border: 2px solid var(--pin-female-stroke);
+  border-radius: 50%;
+}
+
+/* Main 3-pane workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: 268px 1fr 332px;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pane-left, .pane-right {
+  background: var(--bg-1);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.pane-left { border-right: 1px solid var(--border-hairline); }
+.pane-right { border-left: 1px solid var(--border-hairline); }
+
+.pane-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pane-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.search-input {
+  width: 100%;
+  background: var(--bg-0);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-ctrl);
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--fg-1);
+}
+.cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cat-chip {
+  padding: 3px 7px;
+  font-size: 12px;
+  border-radius: 4px;
+}
+
+.net-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.net-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-ctrl);
+}
+.net-item:hover, .net-item.focused {
+  background: var(--bg-2);
+  border-color: var(--accent);
+}
+.net-item-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.net-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.net-name {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-badge {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-2);
+  flex-shrink: 0;
+}
+
+/* Center stage */
+.stage-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-0);
+  overflow: hidden;
+}
+.stage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-1);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stage-canvas {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+}
+.stage-canvas:active { cursor: grabbing; }
+.stage-canvas svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
+}
+
+/* SVG wire focus states */
+.wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  cursor: pointer;
+}
+.wire-vis {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: opacity var(--t-fast), stroke-width var(--t-fast);
+}
+.stage-dimmed .wire-vis { opacity: 0.08; }
+.stage-dimmed .wire-vis.is-active {
+  opacity: 1;
+  stroke-width: 3.4;
+}
+.comp-focusable {
+  transition: opacity var(--t-fast);
+}
+.stage-dimmed .comp-focusable { opacity: 0.20; }
+.stage-dimmed .comp-focusable.is-active { opacity: 1; }
+.stage-dimmed .comp-focusable.is-active .comp-outline {
+  stroke: #ffffff;
+  stroke-width: 1.8;
+}
+.lead-halo {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fast);
+}
+.stage-dimmed .lead-halo.is-active {
+  opacity: 0.38;
+}
+.pin-hit { cursor: pointer; }
+.stage-dimmed .term-pad.is-active {
+  stroke: #ffffff !important;
+  stroke-width: 2.2 !important;
+}
+.strip-hi {
+  fill: var(--bb-strip-hi);
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  pointer-events: none;
+  opacity: 0;
+}
+.strip-hi.is-active { opacity: 1; }
+.pin-hit { cursor: pointer; }
+
+/* Right Inspector */
+.inspector-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card {
+  background: var(--bg-0);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-card);
+  padding: 10px 12px;
+}
+.card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+  margin: 0 0 6px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+.kv-k { color: var(--fg-2); }
+.kv-v { color: var(--fg-1); font-weight: 500; }
+
+.hop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hop-row {
+  background: var(--bg-1);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-ctrl);
+  padding: 7px 9px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hop-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-2);
+}
+.pill-mm { border-color: #5b9bd5; color: #93c5fd; }
+.pill-mf { border-color: #d6a336; color: #fcd34d; }
+.pill-ff { border-color: #d96b94; color: #f9a8d4; }
+.pill-lead { border-color: #52b788; color: #86efac; }
+.pill-warn { border-color: var(--err); color: #fca5a5; background: rgba(248, 81, 73, 0.14); }
+.pill-ok { border-color: var(--ok); color: #86efac; background: rgba(63, 185, 80, 0.14); }
+
+/* BOM & Checklist overlay pane (replaces center stage when BOM tab selected) */
+.bom-view {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+}
+.bom-view.visible { display: flex; }
+.bom-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 10px;
+}
+.stat-box {
+  background: var(--bg-1);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--r-card);
+  padding: 10px 12px;
+}
+.stat-num {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--fg-1);
+}
+.stat-lbl { font-size: 12px; color: var(--fg-2); margin-top: 2px; }
+
+table.bom-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  background: var(--bg-1);
+  border: 1px solid var(--border-hairline);
+}
+table.bom-table th, table.bom-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  text-align: left;
+}
+table.bom-table th {
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-weight: 600;
+}
+table.bom-table tr:hover td { background: var(--bg-2); }
+.chk-done td { opacity: 0.55; text-decoration: line-through; }
+
+.safety-banner {
+  border-left: 3px solid var(--err);
+  background: rgba(248, 81, 73, 0.08);
+  padding: 8px 10px;
+  border-radius: 0 var(--r-ctrl) var(--r-ctrl) 0;
+  font-size: 12px;
+  color: var(--fg-1);
+}
+.erc-strip {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand">
+      <h1>STM32F411RE 3-Node 브레드보드 인터랙티브 배선도</h1>
+      <span class="brand-sub mono">830홀 중간단절 브레드보드 x3 (보드당 1장) | pinmap_3node.h SSOT</span>
+    </div>
+    <div class="controls-group">
+      <span class="seg-label">서보 전원</span>
+      <div class="seg-group" role="group" aria-label="서보 전원 모드">
+        <button id="btn-pwr-ext" class="active" aria-pressed="true" type="button">외부 5V 2.5A+ (권장)</button>
+        <button id="btn-pwr-u5v" aria-pressed="false" type="button">3보드 U5V 분산</button>
+      </div>
+      <span class="pill mono" style="color:var(--fg-2)">330Ω 단일 저항 x33 · 무트랜지스터/무다이오드/무커패시터</span>
+    </div>
+  </header>
+
+  <!-- View Tabs & Gender Legend -->
+  <nav class="subbar" aria-label="보드 뷰 선택">
+    <div class="tabs" id="view-tabs">
+      <button class="active" data-view="all" type="button">전체 3보드 시스템</button>
+      <button data-view="stm1" type="button">STM1 + BB1 (허브·부저·74HC595·도트)</button>
+      <button data-view="stm2i" type="button">STM2-I + BB2 (초음파x6·330Ω)</button>
+      <button data-view="stm2o" type="button">STM2-O + BB3 (서보x6·전원분리)</button>
+      <button data-view="bom" type="button">점퍼 암/수 BOM &amp; 체크리스트</button>
+    </div>
+    <div class="legend-inline">
+      <span class="glyph-tag"><span class="glyph-m"></span><span>수핀 (Male · CN7/10 · 센서/LCD)</span></span>
+      <span class="glyph-tag"><span class="glyph-f"></span><span>암소켓 (Female · CN5/6/8/9 · 브레드보드 · SG90)</span></span>
+    </div>
+  </nav>
+
+  <!-- 3-Pane Workbench -->
+  <div class="workspace">
+    <!-- Left Navigator -->
+    <aside class="pane-left" aria-label="신호 및 네트 탐색기">
+      <div class="pane-head">
+        <div class="pane-title">
+          <span>신호·배선 목록</span>
+          <span id="net-count" class="mono">0개</span>
+        </div>
+        <input id="net-search" class="search-input" type="search" placeholder="핀·부품·점퍼 검색 (예: PC6, ECHO, M-F, 74HC595)" aria-label="신호 검색">
+        <div class="cat-chips" id="cat-chips"></div>
+      </div>
+      <div class="net-list" id="net-list" role="listbox" aria-label="배선 네트 목록"></div>
+    </aside>
+
+    <!-- Center Interactive SVG Stage / BOM View -->
+    <main class="stage-wrap">
+      <div class="stage-toolbar" id="stage-toolbar">
+        <div class="erc-strip" id="erc-summary">
+          <span class="pill pill-ok">ERC PASS</span>
+          <span id="focus-hint">임의의 선·핀·브레드보드 홀에 마우스를 올리면 연결 경로가 강조되며, 클릭 시 고정됩니다 (Esc 해제).</span>
+        </div>
+        <div class="controls-group">
+          <button id="btn-zoom-in" type="button">확대 +</button>
+          <button id="btn-zoom-out" type="button">축소 -</button>
+          <button id="btn-zoom-fit" type="button">화면 맞춤</button>
+          <button id="btn-clear-focus" type="button">포커스 해제</button>
+        </div>
+      </div>
+      <div class="stage-canvas" id="stage-canvas" tabindex="0" aria-label="브레드보드 배선도 캔버스">
+        <svg id="wiring-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <section class="bom-view" id="bom-view" aria-label="점퍼선 암수 집계 및 배선 체크리스트"></section>
+    </main>
+
+    <!-- Right Focus Inspector -->
+    <aside class="pane-right" aria-label="선택 연결 상세 인스펙터">
+      <div class="pane-head">
+        <div class="pane-title">
+          <span>포커스 연결 상세</span>
+          <span id="lock-badge" class="mono">대기</span>
+        </div>
+      </div>
+      <div class="inspector-body" id="inspector-body" aria-live="polite"></div>
+    </aside>
+  </div>
+</div>
+
+<script id="wiring-engine">
+(function () {
+  "use strict";
+
+  const CAT_META = {
+    all:   { label: "전체",      color: "#9aa7b8" },
+    pwr:   { label: "전원 5V",   color: "#e05252" },
+    gnd:   { label: "공통 GND",  color: "#4a90d9" },
+    uart:  { label: "UART",      color: "#2bb6a8" },
+    us:    { label: "초음파",    color: "#52b788" },
+    servo: { label: "서보 PWM",  color: "#e07a3d" },
+    audio: { label: "부저 화음", color: "#d96b94" },
+    dot:   { label: "도트 SPI2", color: "#5b9bd5" },
+    i2c:   { label: "I2C LCD",   color: "#8cb369" },
+    btn:   { label: "버튼",      color: "#a492d1" }
+  };
+
+  function jumperType(gA, gB, isLead) {
+    if (isLead) return "LEAD";
+    if (gA === "F" && gB === "F") return "M-M";
+    if (gA === "M" && gB === "M") return "F-F";
+    return "M-F";
+  }
+
+  function jumperLabel(jt) {
+    if (jt === "M-M") return "M-M (수-수 점퍼)";
+    if (jt === "M-F") return "M-F (암-수 점퍼)";
+    if (jt === "F-F") return "F-F (암-암 점퍼)";
+    return "직삽 (부품 다리 수핀)";
+  }
+
+  /* Compute deterministic physical electrical strip ID of any breadboard hole */
+  function holeStripId(holeId) {
+    const mRail = /^(BB[123]):([TB][+-][LR])(\d+)$/.exec(holeId);
+    if (mRail) {
+      return `${mRail[1]}:${mRail[2]}`;
+    }
+    const mCol = /^(BB[123]):([a-j])(\d+)$/.exec(holeId);
+    if (mCol) {
+      const half = mCol[2] <= "e" ? "top" : "bot";
+      return `${mCol[1]}:${half}:${mCol[3]}`;
+    }
+    return null;
+  }
+
+  /* Build canonical SSOT Netlist matching include/pinmap_3node.h (330Ω-only; zero NPN, zero diode, zero capacitor) */
+  function buildWiringNetlist(powerMode) {
+    const terminals = {};
+    const wires = [];
+    const components = [];
+    const wireSeq = { n: 0 };
+
+    function addTerm(id, cfg) {
+      terminals[id] = Object.assign({ id }, cfg);
+    }
+
+    function addWire(cfg) {
+      const a = terminals[cfg.from];
+      const b = terminals[cfg.to];
+      if (!a || !b) {
+        throw new Error(`Missing terminal: ${cfg.from} -> ${cfg.to}`);
+      }
+      const jt = jumperType(a.gender, b.gender, !!cfg.isLead);
+      wires.push({
+        id: `W${++wireSeq.n}`,
+        net: cfg.net,
+        group: cfg.group || cfg.net,
+        cat: cfg.cat,
+        boardScope: cfg.boardScope || "all",
+        from: cfg.from,
+        to: cfg.to,
+        jumper: jt,
+        isLead: !!cfg.isLead,
+        color: cfg.color || CAT_META[cfg.cat].color,
+        note: cfg.note || "",
+        fwMacro: cfg.fwMacro || "",
+        track: cfg.track || 0
+      });
+    }
+
+    function addBBHole(bb, spec, label) {
+      const id = `${bb}:${spec}`;
+      if (!terminals[id]) {
+        addTerm(id, {
+          board: bb,
+          kind: "bb",
+          spec,
+          strip: holeStripId(id),
+          gender: "F",
+          label: label || `${bb} ${spec}`
+        });
+      }
+      return id;
+    }
+
+    /* ---------- 1. Register 3x NUCLEO-F411RE Pin Terminals (UM1724 exact genders) ---------- */
+    const mcuSpecs = {
+      STM1: {
+        title: "STM1 (중앙 허브)",
+        sub: "USART1/6 + TIM1/3/4 부저 + SPI2 도트",
+        pins: [
+          ["CN6-6",  "GND",  "F", "left",  "공통 GND (Arduino 암소켓)"],
+          ["CN6-5",  "+5V",  "F", "left",  "STM1 로컬 +5V (BB1 전용)"],
+          ["CN10-8", "U5V",  "M", "right", "USB 5V (비상 2서보 분산용, 수핀)"],
+          ["CN7-1",  "PC10", "M", "left",  "BTN_MODE (Pull-Up, Morpho 수핀)"],
+          ["CN7-2",  "PC11", "M", "left",  "BTN_UP (Pull-Up, Morpho 수핀)"],
+          ["CN7-3",  "PC12", "M", "left",  "BTN_DOWN (Pull-Up, Morpho 수핀)"],
+          ["CN7-23", "PC13", "M", "left",  "BTN_READY / 온보드 B1 (Morpho 수핀)"],
+          ["CN5-10", "PB8",  "F", "right", "I2C1_SCL (D15, Arduino 암소켓)"],
+          ["CN5-9",  "PB9",  "F", "right", "I2C1_SDA (D14, Arduino 암소켓)"],
+          ["CN5-1",  "PA9",  "F", "right", "USART1_TX <-> STM2-I PA10 (D8, 암)"],
+          ["CN9-3",  "PA10", "F", "right", "USART1_RX <-> STM2-I PA9 (D2, 암)"],
+          ["CN10-4", "PC6",  "M", "right", "USART6_TX <-> STM2-O PA10 (Morpho 수핀)"],
+          ["CN5-2",  "PC7",  "F", "right", "USART6_RX <-> STM2-O PA9 (D9, 암)"],
+          ["CN9-8",  "PA8",  "F", "right", "BUZ1 TIM1_CH1 근음 (D7, 암)"],
+          ["CN9-6",  "PB4",  "F", "right", "BUZ2 TIM3_CH1 3도 (D5, 암)"],
+          ["CN5-3",  "PB6",  "F", "right", "BUZ3 TIM4_CH1 5도 (D10, 암)"],
+          ["CN10-30","PB13", "M", "right", "SPI2_SCK -> 74HC595 SHCP (Morpho 수핀)"],
+          ["CN10-26","PB15", "M", "right", "SPI2_MOSI -> 74HC595 DS (Morpho 수핀)"],
+          ["CN10-16","PB12", "M", "right", "SPI2_CS -> 74HC595 STCP (Morpho 수핀)"]
+        ]
+      },
+      STM2I: {
+        title: "STM2-I (6ch 초음파 입력)",
+        sub: "FT 입력캡처 PC6~9/PB6~7 + TRIG PC0~5",
+        pins: [
+          ["CN6-6",  "GND",  "F", "left",  "공통 GND (Arduino 암소켓)"],
+          ["CN6-5",  "+5V",  "F", "left",  "STM2-I 로컬 +5V (HC-SR04/LCD2 전용)"],
+          ["CN10-8", "U5V",  "M", "right", "USB 5V (비상 2서보 분산용, 수핀)"],
+          ["CN7-1",  "PC10", "M", "left",  "BTN_MODE / 1.5s 천장 CAL (수핀)"],
+          ["CN7-2",  "PC11", "M", "left",  "BTN_UP (수핀)"],
+          ["CN7-3",  "PC12", "M", "left",  "BTN_DOWN (수핀)"],
+          ["CN7-23", "PC13", "M", "left",  "BTN_READY / 온보드 B1 (수핀)"],
+          ["CN5-10", "PB8",  "F", "right", "I2C1_SCL (D15, 암)"],
+          ["CN5-9",  "PB9",  "F", "right", "I2C1_SDA (D14, 암)"],
+          ["CN5-1",  "PA9",  "F", "left",  "USART1_TX <-> STM1 PA10 (D8, 암)"],
+          ["CN9-3",  "PA10", "F", "left",  "USART1_RX <-> STM1 PA9 (D2, 암)"],
+          ["CN8-6",  "PC0",  "F", "left",  "TRIG1 (A5, Arduino 암소켓)"],
+          ["CN8-5",  "PC1",  "F", "left",  "TRIG2 (A4, Arduino 암소켓)"],
+          ["CN7-35", "PC2",  "M", "left",  "TRIG3 (Morpho 수핀)"],
+          ["CN7-37", "PC3",  "M", "left",  "TRIG4 (Morpho 수핀)"],
+          ["CN10-34","PC4",  "M", "right", "TRIG5 (Morpho 수핀)"],
+          ["CN10-6", "PC5",  "M", "right", "TRIG6 (Morpho 수핀)"],
+          ["CN10-4", "PC6",  "M", "right", "ECHO1 TIM3_CH1 (5V FT, 수핀)"],
+          ["CN5-2",  "PC7",  "F", "right", "ECHO2 TIM3_CH2 (5V FT, D9 암)"],
+          ["CN10-2", "PC8",  "M", "right", "ECHO3 TIM3_CH3 (5V FT, 수핀)"],
+          ["CN10-1", "PC9",  "M", "right", "ECHO4 TIM3_CH4 (5V FT, 수핀)"],
+          ["CN5-3",  "PB6",  "F", "right", "ECHO5 TIM4_CH1 (5V FT, D10 암)"],
+          ["CN7-21", "PB7",  "M", "left",  "ECHO6 TIM4_CH2 (5V FT, 수핀)"]
+        ]
+      },
+      STM2O: {
+        title: "STM2-O (6ch 서보 파동 출력)",
+        sub: "50 Hz SG90 PWM PC6~9/PB6~7 + 30ms 시차기동",
+        pins: [
+          ["CN6-6",  "GND",  "F", "left",  "공통 GND (Arduino 암소켓)"],
+          ["CN6-5",  "+5V",  "F", "left",  "STM2-O 로컬 +5V (LCD3 전용)"],
+          ["CN10-8", "U5V",  "M", "right", "USB 5V (비상 2서보 분산용, 수핀)"],
+          ["CN7-1",  "PC10", "M", "left",  "BTN_MODE (수핀)"],
+          ["CN7-2",  "PC11", "M", "left",  "BTN_UP (수핀)"],
+          ["CN7-3",  "PC12", "M", "left",  "BTN_DOWN (수핀)"],
+          ["CN7-23", "PC13", "M", "left",  "BTN_READY / 온보드 B1 (수핀)"],
+          ["CN5-10", "PB8",  "F", "right", "I2C1_SCL (D15, 암)"],
+          ["CN5-9",  "PB9",  "F", "right", "I2C1_SDA (D14, 암)"],
+          ["CN5-1",  "PA9",  "F", "left",  "USART1_TX <-> STM1 PC7 (D8, 암)"],
+          ["CN9-3",  "PA10", "F", "left",  "USART1_RX <-> STM1 PC6 (D2, 암)"],
+          ["CN10-4", "PC6",  "M", "right", "SERVO1 TIM3_CH1 (Morpho 수핀)"],
+          ["CN5-2",  "PC7",  "F", "right", "SERVO2 TIM3_CH2 (D9, 암)"],
+          ["CN10-2", "PC8",  "M", "right", "SERVO3 TIM3_CH3 (Morpho 수핀)"],
+          ["CN10-1", "PC9",  "M", "right", "SERVO4 TIM3_CH4 (Morpho 수핀)"],
+          ["CN5-3",  "PB6",  "F", "right", "SERVO5 TIM4_CH1 (D10, 암)"],
+          ["CN7-21", "PB7",  "M", "left",  "SERVO6 TIM4_CH2 (Morpho 수핀)"]
+        ]
+      }
+    };
+
+    for (const [mcu, spec] of Object.entries(mcuSpecs)) {
+      spec.pins.forEach(([hdr, sig, gender, side, desc], idx) => {
+        addTerm(`${mcu}:${hdr}`, {
+          board: mcu,
+          kind: "mcu",
+          hdr,
+          sig,
+          gender,
+          side,
+          idx,
+          label: `${mcu} ${hdr} (${sig})` ,
+          desc
+        });
+      });
+    }
+
+    /* ---------- 2. Common Backbone Helper (GND, Buttons cols 1..15, LCD cols 17..20) ---------- */
+    function wireBackbone(mcu, bb, scope, lcdId, bridgeTopPlus) {
+      /* GND rail bridges across mid-split on every breadboard */
+      addWire({
+        net: "STAR_GND", cat: "gnd", boardScope: scope,
+        from: `${mcu}:CN6-6`, to: addBBHole(bb, "B-L2", `${bb} 하단- 좌2`),
+        note: `${mcu} GND를 ${bb} 하단 좌측 - 레일에 연결`
+      });
+      addWire({
+        net: "STAR_GND", cat: "gnd", boardScope: scope,
+        from: addBBHole(bb, "B-L25"), to: addBBHole(bb, "B-R1"),
+        note: `${bb} 하단 - 레일 중간 단절부 점퍼 브리지 (필수)`
+      });
+      addWire({
+        net: "STAR_GND", cat: "gnd", boardScope: scope,
+        from: addBBHole(bb, "T-L25"), to: addBBHole(bb, "T-R1"),
+        note: `${bb} 상단 - 레일 중간 단절부 점퍼 브리지 (필수)`
+      });
+      addWire({
+        net: "STAR_GND", cat: "gnd", boardScope: scope,
+        from: addBBHole(bb, "T-L1"), to: addBBHole(bb, "B-L3"),
+        note: `${bb} 상단 - 와 하단 - 레일 공통 접지 연결`
+      });
+
+      /* Local +5V from board CN6-5 -> BB bottom-left + rail */
+      const pwrNet = `${mcu}_5V`;
+      addWire({
+        net: pwrNet, cat: "pwr", boardScope: scope,
+        from: `${mcu}:CN6-5`, to: addBBHole(bb, "B+L1"),
+        note: `${mcu} 로컬 +5V 공급 (타 보드 +5V와 절대 직결 금지)`
+      });
+      if (bridgeTopPlus) {
+        addWire({
+          net: pwrNet, cat: "pwr", boardScope: scope,
+          from: addBBHole(bb, "B+L25"), to: addBBHole(bb, "B+R1"),
+          note: `${bb} 하단 + 레일 중간 단절부 연결 (${mcu} 로컬 전용)`
+        });
+        addWire({
+          net: pwrNet, cat: "pwr", boardScope: scope,
+          from: addBBHole(bb, "T+L25"), to: addBBHole(bb, "T+R1"),
+          note: `${bb} 상단 + 레일 중간 단절부 연결 (${mcu} 로컬 전용)`
+        });
+        addWire({
+          net: pwrNet, cat: "pwr", boardScope: scope,
+          from: addBBHole(bb, "T+L1"), to: addBBHole(bb, "B+L2"),
+          note: `${bb} 상·하단 +5V 로컬 버스 연결`
+        });
+      }
+
+      /* 4x Tactile Buttons straddling e/f at cols 1, 4, 7, 10 (leaves cols 11..19 clean for 3 upright buzzers) */
+      const btns = [
+        { name: "BTN_MODE",  hdr: "CN7-1",  sig: "PC10", c: 1,  gIdx: 4 },
+        { name: "BTN_UP",    hdr: "CN7-2",  sig: "PC11", c: 4,  gIdx: 6 },
+        { name: "BTN_DOWN",  hdr: "CN7-3",  sig: "PC12", c: 7,  gIdx: 8 },
+        { name: "BTN_READY", hdr: "CN7-23", sig: "PC13", c: 10, gIdx: 10 }
+      ];
+      btns.forEach((b) => {
+        components.push({
+          type: "button", board: bb, scope, id: `${mcu}_${b.name}`,
+          label: b.name.replace("BTN_", ""), col: b.c, holes: [`e${b.c}`, `f${b.c}`],
+          group: `${mcu}_${b.name}`
+        });
+        addBBHole(bb, `e${b.c}`);
+        addBBHole(bb, `f${b.c}`);
+        addWire({
+          net: `${mcu}_${b.name}`, cat: "btn", boardScope: scope,
+          from: `${mcu}:${b.hdr}`, to: addBBHole(bb, `a${b.c}`),
+          fwMacro: `${b.name}_PIN (${b.sig})`,
+          note: `내부 Pull-Up 입력 (${b.sig}, Active-Low)`
+        });
+        addWire({
+          net: "STAR_GND", cat: "gnd", boardScope: scope,
+          from: addBBHole(bb, `j${b.c}`), to: addBBHole(bb, `B-L${b.gIdx}`),
+          note: `${b.name} 접지측 -> 공통 GND`
+        });
+      });
+
+      /* 16x2 I2C LCD Module (Male 4-pin backpack -> direct M-F to rails & CN5-9/10) */
+      const lcdPins = ["GND", "VCC", "SDA", "SCL"];
+      components.push({ type: "lcd", board: bb, scope, id: lcdId, label: `${lcdId} (16x2 I2C 0x27)` });
+      lcdPins.forEach((p) => {
+        addTerm(`${lcdId}:${p}`, { board: lcdId, kind: "mod", gender: "M", label: `${lcdId} ${p} (수핀)` });
+      });
+      addWire({ net: "STAR_GND", cat: "gnd", boardScope: scope, from: `${lcdId}:GND`, to: addBBHole(bb, "B-L12"), note: `${lcdId} GND -> ${bb} 하단 - 레일 (M-F)` });
+      addWire({ net: pwrNet, cat: "pwr", boardScope: scope, from: `${lcdId}:VCC`, to: addBBHole(bb, "B+L12"), note: `${lcdId} 5V 전원 -> ${bb} 하단 + 레일 (M-F)` });
+      addWire({ net: `${mcu}_I2C_SDA`, cat: "i2c", boardScope: scope, from: `${mcu}:CN5-9`, to: `${lcdId}:SDA`, fwMacro: "LCD_I2C_SDA_PIN (PB9)", note: `${lcdId} I2C1_SDA 직결 (D14 암 <-> LCD 수, M-F)` });
+      addWire({ net: `${mcu}_I2C_SCL`, cat: "i2c", boardScope: scope, from: `${mcu}:CN5-10`, to: `${lcdId}:SCL`, fwMacro: "LCD_I2C_SCL_PIN (PB8)", note: `${lcdId} I2C1_SCL 직결 (D15 암 <-> LCD 수, M-F)` });
+    }
+
+    wireBackbone("STM1",  "BB1", "stm1",  "LCD1", true);
+    wireBackbone("STM2I", "BB2", "stm2i", "LCD2", true);
+    wireBackbone("STM2O", "BB3", "stm2o", "LCD3", false); /* BB3 + rails stay split for servo power isolation! */
+
+    /* Star Common GND Trunk connecting all 3 breadboards */
+    addWire({
+      net: "STAR_GND", cat: "gnd", boardScope: "all",
+      from: addBBHole("BB1", "B-R25"), to: addBBHole("BB2", "B-L1"),
+      note: "Star Common GND 간선: BB1 <-> BB2 (필수)"
+    });
+    addWire({
+      net: "STAR_GND", cat: "gnd", boardScope: "all",
+      from: addBBHole("BB2", "B-R25"), to: addBBHole("BB3", "B-L1"),
+      note: "Star Common GND 간선: BB2 <-> BB3 (필수)"
+    });
+
+    /* Unified 330Ω color bands: Orange-Orange-Brown-Gold (주-주-갈-금) */
+    const BANDS_330 = ["#ea580c", "#ea580c", "#8b4513", "#d4af37"];
+
+    /* ---------- 3. STM1 + BB1: 3x 2-Pin Passive Buzzers via Direct 330Ω Series Resistors (cols 11..19) ---------- */
+    /* Zero transistors, zero diodes:
+     *   STM1 PWM -> a[c0+2] .. e[c0+2] -> [330Ω] -> f[c0+2] .. h[c0+2] BUZ(+) -> BUZ(-) h[c0] .. j[c0] -> B-L (GND)
+     */
+    const buzSpecs = [
+      { id: "BUZ1", idx: 1, hdr: "CN9-8", sig: "PA8", tim: "TIM1_CH1", c0: 11, gL: 14 },
+      { id: "BUZ2", idx: 2, hdr: "CN9-6", sig: "PB4", tim: "TIM3_CH1", c0: 14, gL: 16 },
+      { id: "BUZ3", idx: 3, hdr: "CN5-3", sig: "PB6", tim: "TIM4_CH1", c0: 17, gL: 18 }
+    ];
+    buzSpecs.forEach((bz) => {
+      const grp = `STM1_${bz.id}`;
+      const c0 = bz.c0;
+      components.push({
+        type: "resistor", board: "BB1", scope: "stm1", id: `R_${bz.id}_330`,
+        val: "330Ω", bands: BANDS_330,
+        from: `e${c0+2}`, to: `f${c0+2}`, group: grp
+      });
+      components.push({
+        type: "buzzer", board: "BB1", scope: "stm1", id: bz.id,
+        label: bz.id, from: `h${c0+2}`, to: `h${c0}`, group: grp
+      });
+      addWire({
+        net: `${grp}_PWM`, group: grp, cat: "audio", boardScope: "stm1",
+        from: `STM1:${bz.hdr}`, to: addBBHole("BB1", `a${c0+2}`),
+        fwMacro: `${bz.id}_PIN (${bz.sig} ${bz.tim})`,
+        note: `${bz.id} PWM -> 330Ω 직렬 저항 입력 (${bz.tim})`
+      });
+      addWire({
+        net: `${grp}_DRV`, group: grp, cat: "audio", boardScope: "stm1", isLead: true,
+        from: addBBHole("BB1", `e${c0+2}`), to: addBBHole("BB1", `f${c0+2}`),
+        note: `330Ω 직렬 전류제한 저항 (직삽, e${c0+2} -> f${c0+2}) -> 수동부저 (+)핀 h${c0+2} 도통`
+      });
+      addWire({
+        net: "STAR_GND", group: grp, cat: "gnd", boardScope: "stm1",
+        from: addBBHole("BB1", `j${c0}`), to: addBBHole("BB1", `B-L${bz.gL}`),
+        note: `${bz.id} 수동부저 (-)핀 (h${c0}) -> 공통 GND`
+      });
+      [`h${c0}`, `h${c0+2}`].forEach((h) => addBBHole("BB1", h));
+    });
+
+    /* ---------- 4. STM1 + BB1: 74HC595 x 4 (cols 20..63) + 24x 220Ω + 3x 16-pin 8x8 Dot Matrix (1088AS/BS) ---------- */
+    /* Real DIP-16 Counter-Clockwise Pinout (Notch on LEFT):
+     *   Top row e[c0+0..7]    = Pin 16(VCC), 15(Q0), 14(DS), 13(~OE), 12(STCP), 11(SHCP), 10(~MR), 9(Q7S)
+     *   Bottom row f[c0+0..7] = Pin 1(Q1), 2(Q2), 3(Q3), 4(Q4), 5(Q5), 6(Q6), 7(Q7), 8(GND)
+     */
+    const uSpecs = [
+      { id: "U1", c0: 22, label: "U1 74HC595 (MAT1 열)", vccRail: "T+L22", mrRail: "T+L24", oeRail: "T-L24", gndRail: "B-R2" },
+      { id: "U2", c0: 34, label: "U2 74HC595 (MAT2 열)", vccRail: "T+R4",  mrRail: "T+R8",  oeRail: "T-R6",  gndRail: "B-R8" },
+      { id: "U3", c0: 46, label: "U3 74HC595 (MAT3 열)", vccRail: "T+R11", mrRail: "T+R15", oeRail: "T-R13", gndRail: "B-R14" },
+      { id: "U4", c0: 56, label: "U4 74HC595 (공용 8행)", vccRail: "T+R19", mrRail: "T+R23", oeRail: "T-R21", gndRail: "B-R22" }
+    ];
+    uSpecs.forEach((u, idx) => {
+      const c0 = u.c0;
+      components.push({ type: "ic16", board: "BB1", scope: "stm1", id: u.id, label: u.label, col: c0 });
+      for (let p = 0; p < 8; p++) {
+        addBBHole("BB1", `e${c0+p}`, `BB1 e${c0+p} (${u.id} Pin${16-p})`);
+        addBBHole("BB1", `f${c0+p}`, `BB1 f${c0+p} (${u.id} Pin${1+p})`);
+      }
+      addWire({ net: "STM1_5V",  cat: "pwr", boardScope: "stm1", from: addBBHole("BB1", `a${c0+0}`), to: addBBHole("BB1", u.vccRail), note: `${u.id} Pin16 (VCC +5V)` });
+      addWire({ net: "STM1_5V",  cat: "pwr", boardScope: "stm1", from: addBBHole("BB1", `a${c0+6}`), to: addBBHole("BB1", u.mrRail),  note: `${u.id} Pin10 (~MR = HIGH 리셋해제)` });
+      addWire({ net: "STAR_GND", cat: "gnd", boardScope: "stm1", from: addBBHole("BB1", `a${c0+3}`), to: addBBHole("BB1", u.oeRail),  note: `${u.id} Pin13 (~OE = LOW 출력활성)` });
+      addWire({ net: "STAR_GND", cat: "gnd", boardScope: "stm1", from: addBBHole("BB1", `j${c0+7}`), to: addBBHole("BB1", u.gndRail), note: `${u.id} Pin8 (GND)` });
+
+      if (idx === 0) {
+        addWire({ net: "SPI2_SCK",  cat: "dot", boardScope: "stm1", from: "STM1:CN10-30", to: addBBHole("BB1", `b${c0+5}`), fwMacro: "DOT_SCK_PIN (PB13)",   note: "SPI2_SCK -> U1 Pin11 (SHCP 클럭)" });
+        addWire({ net: "SPI2_STCP", cat: "dot", boardScope: "stm1", from: "STM1:CN10-16", to: addBBHole("BB1", `b${c0+4}`), fwMacro: "DOT_LATCH_PIN (PB12)", note: "SPI2_STCP -> U1 Pin12 (RCLK 래치)" });
+        addWire({ net: "SPI2_MOSI", cat: "dot", boardScope: "stm1", from: "STM1:CN10-26", to: addBBHole("BB1", `b${c0+2}`), fwMacro: "DOT_MOSI_PIN (PB15)",  note: "SPI2_MOSI -> U1 Pin14 (DS 직렬입력)" });
+      } else {
+        const prev = uSpecs[idx - 1].c0;
+        addWire({ net: "SPI2_SCK",  cat: "dot", boardScope: "stm1", from: addBBHole("BB1", `c${prev+5}`), to: addBBHole("BB1", `b${c0+5}`), note: `SHCP 클럭 버스: U${idx} Pin11 -> ${u.id} Pin11` });
+        addWire({ net: "SPI2_STCP", cat: "dot", boardScope: "stm1", from: addBBHole("BB1", `c${prev+4}`), to: addBBHole("BB1", `b${c0+4}`), note: `STCP 래치 버스: U${idx} Pin12 -> ${u.id} Pin12` });
+        addWire({ net: `SPI2_CHAIN_U${idx}_U${idx+1}`, cat: "dot", boardScope: "stm1", from: addBBHole("BB1", `b${prev+7}`), to: addBBHole("BB1", `b${c0+2}`), note: `데이지체인: U${idx} Pin9(Q7S) -> ${u.id} Pin14(DS)` });
+      }
+    });
+
+    /* 1088AS / 1088BS Standard 16-Pin 8x8 Dot-Matrix Pin Table:
+     *   COL1..8 = Pin 13, 3, 4, 10, 6, 11, 15, 16  <-> 220Ω x24 <-> U1..U3 Q0..Q7 (Pin 15, 1..7)
+     *   ROW1..8 = Pin  9, 14, 8, 12, 1, 7,  2,  5  <-> Shared Row Bus <-> U4 Q0..Q7 (Pin 15, 1..7)
+     */
+    const MAT_PIN_META = {
+      1:  { role: "R5", kind: "row", idx: 5 },
+      2:  { role: "R7", kind: "row", idx: 7 },
+      3:  { role: "C2", kind: "col", idx: 2 },
+      4:  { role: "C3", kind: "col", idx: 3 },
+      5:  { role: "R8", kind: "row", idx: 8 },
+      6:  { role: "C5", kind: "col", idx: 5 },
+      7:  { role: "R6", kind: "row", idx: 6 },
+      8:  { role: "R3", kind: "row", idx: 3 },
+      9:  { role: "R1", kind: "row", idx: 1 },
+      10: { role: "C4", kind: "col", idx: 4 },
+      11: { role: "C6", kind: "col", idx: 6 },
+      12: { role: "R4", kind: "row", idx: 4 },
+      13: { role: "C1", kind: "col", idx: 1 },
+      14: { role: "R2", kind: "row", idx: 2 },
+      15: { role: "C7", kind: "col", idx: 7 },
+      16: { role: "C8", kind: "col", idx: 8 }
+    };
+
+    const COL_PIN_ORDER = [13, 3, 4, 10, 6, 11, 15, 16]; /* COL1..8 */
+    const ROW_PIN_ORDER = [9, 14, 8, 12, 1, 7, 2, 5];    /* ROW1..8 */
+    const HC595_Q_PINS  = [15, 1, 2, 3, 4, 5, 6, 7];     /* Q0..Q7 */
+
+    for (let m = 0; m < 3; m++) {
+      const mid = `MAT${m+1}`;
+      const uid = `U${m+1}`;
+      const c0 = uSpecs[m].c0;
+      const cL0 = c0 - 2, cL1 = c0 - 1, cR0 = c0 + 8, cR1 = c0 + 9;
+
+      components.push({
+        type: "dot8x8", board: "BB1", scope: "stm1", id: mid,
+        label: `${mid} (1088AS/BS 16핀)`, idx: m, pinMeta: MAT_PIN_META
+      });
+
+      for (let p = 1; p <= 16; p++) {
+        const pm = MAT_PIN_META[p];
+        addTerm(`${mid}:P${p}`, {
+          board: mid, kind: "mod", gender: "M",
+          pinNum: p, edge: p <= 8 ? "bot" : "top",
+          role: pm.role,
+          label: `${mid} Pin${p} (${pm.kind === "col" ? "COL" + pm.idx : "ROW" + pm.idx}, 수핀)`
+        });
+      }
+
+      /* 8x 220Ω Series Column Resistors per Matrix (24 total, zero crossing formed layout around Um) */
+      const colRoutes = [
+        { q: 0, rFrom: `c${c0+1}`, rTo: `c${cL1}`, outHole: `a${cL1}`, orient: "h" },   /* Q0 Pin15 -> COL1 Pin13 */
+        { q: 1, rFrom: `g${c0+0}`, rTo: `g${cL1}`, outHole: `j${cL1}`, orient: "h" },   /* Q1 Pin1  -> COL2 Pin3  */
+        { q: 2, rFrom: `h${c0+1}`, rTo: `h${cL0}`, outHole: `j${cL0}`, orient: "h" },   /* Q2 Pin2  -> COL3 Pin4  */
+        { q: 3, rFrom: `i${c0+2}`, rTo: `d${cL0}`, outHole: `a${cL0}`, orient: "L" },   /* Q3 Pin3  -> COL4 Pin10 */
+        { q: 4, rFrom: `j${c0+3}`, rTo: `c${cR1}`, outHole: `a${cR1}`, orient: "L" },   /* Q4 Pin4  -> COL5 Pin6  */
+        { q: 5, rFrom: `i${c0+4}`, rTo: `d${cR0}`, outHole: `a${cR0}`, orient: "L" },   /* Q5 Pin5  -> COL6 Pin11 */
+        { q: 6, rFrom: `h${c0+5}`, rTo: `h${cR1}`, outHole: `j${cR1}`, orient: "h" },   /* Q6 Pin6  -> COL7 Pin15 */
+        { q: 7, rFrom: `g${c0+6}`, rTo: `g${cR0}`, outHole: `j${cR0}`, orient: "h" }    /* Q7 Pin7  -> COL8 Pin16 */
+      ];
+
+      colRoutes.forEach((cr) => {
+        const colNum = cr.q + 1;
+        const matPin = COL_PIN_ORDER[cr.q];
+        const hcPin = HC595_Q_PINS[cr.q];
+        const grp = `DOT_${mid}_COL${colNum}`;
+        const rid = `R_${mid}_C${colNum}`;
+
+        components.push({
+          type: "resistor", board: "BB1", scope: "stm1", id: rid,
+          val: "330Ω", bands: BANDS_330,
+          from: cr.rFrom, to: cr.rTo, orient: cr.orient, group: grp
+        });
+        addWire({
+          net: `${grp}_Q`, group: grp, cat: "dot", boardScope: "stm1", isLead: true,
+          from: addBBHole("BB1", cr.rFrom), to: addBBHole("BB1", cr.rTo),
+          fwMacro: `col_bytes[${m}] bit${cr.q} (${uid} Q${cr.q}/Pin${hcPin})`,
+          note: `${rid} 330Ω 열 전류제한 저항 (${uid} Pin${hcPin}/Q${cr.q} [${cr.rFrom}] -> [${cr.rTo}], ~9.1mA)`
+        });
+        addWire({
+          net: `${grp}_PIN`, group: grp, cat: "dot", boardScope: "stm1",
+          from: addBBHole("BB1", cr.outHole), to: `${mid}:P${matPin}`,
+          fwMacro: `s_dot_cols[${m * 8 + cr.q}] -> ${mid} COL${colNum} (Pin${matPin})`,
+          note: `BB1 ${cr.outHole} -> ${mid} Pin${matPin} (COL${colNum}) [M-F]`
+        });
+      });
+    }
+
+    /* U4 (c0=56) Q0..Q7 (Pin 15, 1..7) -> Shared 8-Row Multiplex Bus across MAT1, MAT2, MAT3 */
+    const u4Col = uSpecs[3].c0;
+    const u4RowHoles = [
+      ["a57", "b57", "c57"], /* ROW1: U4 Q0 (Pin15 at e57) -> MAT1..3 Pin9  */
+      ["h56", "i56", "j56"], /* ROW2: U4 Q1 (Pin1  at f56) -> MAT1..3 Pin14 */
+      ["h57", "i57", "j57"], /* ROW3: U4 Q2 (Pin2  at f57) -> MAT1..3 Pin8  */
+      ["h58", "i58", "j58"], /* ROW4: U4 Q3 (Pin3  at f58) -> MAT1..3 Pin12 */
+      ["h59", "i59", "j59"], /* ROW5: U4 Q4 (Pin4  at f59) -> MAT1..3 Pin1  */
+      ["h60", "i60", "j60"], /* ROW6: U4 Q5 (Pin5  at f60) -> MAT1..3 Pin7  */
+      ["h61", "i61", "j61"], /* ROW7: U4 Q6 (Pin6  at f61) -> MAT1..3 Pin2  */
+      ["h62", "i62", "j62"]  /* ROW8: U4 Q7 (Pin7  at f62) -> MAT1..3 Pin5  */
+    ];
+    for (let r = 0; r < 8; r++) {
+      const rowNum = r + 1;
+      const matPin = ROW_PIN_ORDER[r];
+      const hcPin = HC595_Q_PINS[r];
+      const grp = `DOT_ROW${rowNum}`;
+      const icHole = r === 0 ? `e${u4Col+1}` : `f${u4Col+r-1}`;
+      for (let m = 0; m < 3; m++) {
+        const mid = `MAT${m+1}`;
+        const srcHole = u4RowHoles[r][m];
+        addWire({
+          net: grp, group: grp, cat: "dot", boardScope: "stm1", color: "#d49b4b",
+          from: addBBHole("BB1", srcHole), to: `${mid}:P${matPin}`,
+          fwMacro: `row_mask bit${r} (U4 Q${r}/Pin${hcPin} @ ${icHole})`,
+          note: `1kHz 공용 행 스캔 ROW${rowNum}: U4 Pin${hcPin}(Q${r}, ${srcHole}) -> ${mid} Pin${matPin} [M-F]`
+        });
+      }
+    }
+
+    /* ---------- 5. STM2-I + BB2: 6x HC-SR04 + 6x 1kOhm Series Protection (cols 24..58) ---------- */
+    const usPins = [
+      { id: "US1", trigHdr: "CN8-6",  trigSig: "PC0", echoHdr: "CN10-4", echoSig: "PC6", tim: "TIM3_CH1", c0: 24 },
+      { id: "US2", trigHdr: "CN8-5",  trigSig: "PC1", echoHdr: "CN5-2",  echoSig: "PC7", tim: "TIM3_CH2", c0: 30 },
+      { id: "US3", trigHdr: "CN7-35", trigSig: "PC2", echoHdr: "CN10-2", echoSig: "PC8", tim: "TIM3_CH3", c0: 36 },
+      { id: "US4", trigHdr: "CN7-37", trigSig: "PC3", echoHdr: "CN10-1", echoSig: "PC9", tim: "TIM3_CH4", c0: 42 },
+      { id: "US5", trigHdr: "CN10-34",trigSig: "PC4", echoHdr: "CN5-3",  echoSig: "PB6", tim: "TIM4_CH1", c0: 48 },
+      { id: "US6", trigHdr: "CN10-6", trigSig: "PC5", echoHdr: "CN7-21", echoSig: "PB7", tim: "TIM4_CH2", c0: 54 }
+    ];
+    usPins.forEach((u, idx) => {
+      components.push({ type: "hcsr04", board: "BB2", scope: "stm2i", id: u.id, label: `${u.id} HC-SR04`, idx, col: u.c0 });
+      ["VCC", "TRIG", "ECHO", "GND"].forEach((p) => {
+        addTerm(`${u.id}:${p}`, { board: u.id, kind: "mod", gender: "M", label: `${u.id} ${p} (수핀)` });
+      });
+      const half = idx < 3 ? "L" : "R";
+      const rSlot = (idx % 3) * 6 + 4;
+      addWire({ net: "STM2I_5V", cat: "pwr", boardScope: "stm2i", from: `${u.id}:VCC`, to: addBBHole("BB2", `T+${half}${rSlot}`), note: `${u.id} 5V 전원` });
+      addWire({ net: "STAR_GND", cat: "gnd", boardScope: "stm2i", from: `${u.id}:GND`, to: addBBHole("BB2", `T-${half}${rSlot}`), note: `${u.id} GND` });
+
+      /* TRIG: US -> BB2 a(c0), e(c0) -> STM2-I */
+      addWire({ net: `${u.id}_TRIG`, cat: "us", boardScope: "stm2i", color: "#d6a336", from: `${u.id}:TRIG`, to: addBBHole("BB2", `a${u.c0}`), note: `${u.id} TRIG 입력` });
+      addWire({ net: `${u.id}_TRIG`, cat: "us", boardScope: "stm2i", color: "#d6a336", from: `STM2I:${u.trigHdr}`, to: addBBHole("BB2", `e${u.c0}`), fwMacro: `US_TRIG_${idx}_PIN (${u.trigSig})`, note: `10us DWT 트리거 (${u.trigSig})` });
+
+      /* ECHO: US(5V) -> a(c0+2) -> 330Ohm series protection resistor e(c0+2)..f(c0+2) -> j(c0+2) -> STM2-I FT pin */
+      const grp = `${u.id}_ECHO_PATH`;
+      components.push({
+        type: "resistor", board: "BB2", scope: "stm2i", id: `R_${u.id}_330`,
+        val: "330Ω", bands: BANDS_330,
+        from: `e${u.c0+2}`, to: `f${u.c0+2}`, group: grp
+      });
+      addWire({ net: `${u.id}_ECHO_5V`, group: grp, cat: "us", boardScope: "stm2i", from: `${u.id}:ECHO`, to: addBBHole("BB2", `a${u.c0+2}`), note: `${u.id} 5V ECHO -> 330Ω 직렬 보호저항 입력` });
+      addWire({ net: `${u.id}_ECHO_R`, group: grp, cat: "us", boardScope: "stm2i", isLead: true, from: addBBHole("BB2", `e${u.c0+2}`), to: addBBHole("BB2", `f${u.c0+2}`), note: "330Ω 직렬 보호저항 (직삽, 5V->FT 입력 오설정·링잉 전류제한)" });
+      addWire({ net: `${u.id}_ECHO_MCU`, group: grp, cat: "us", boardScope: "stm2i", from: addBBHole("BB2", `j${u.c0+2}`), to: `STM2I:${u.echoHdr}`, fwMacro: `US_ECHO_${idx}_PIN (${u.echoSig} ${u.tim})`, note: `5V-Tolerant FT 입력캡처 (${u.echoSig}, PA0 금지)` });
+    });
+
+    /* ---------- 6. STM2-O + BB3: 6x SG90 Servo + Split-Rail Power Isolation (30ms Staggered Soft-Start, Zero Bulk Cap) ---------- */
+    if (powerMode === "ext_5v") {
+      components.push({ type: "psu", board: "BB3", scope: "stm2o", id: "EXT_PSU", label: "외부 5V 2.5A+ 전원" });
+      addTerm("EXT_PSU:5V",  { board: "EXT_PSU", kind: "mod", gender: "M", label: "외부 PSU +5V (수핀/클립)" });
+      addTerm("EXT_PSU:GND", { board: "EXT_PSU", kind: "mod", gender: "M", label: "외부 PSU GND (수핀/클립)" });
+      addWire({ net: "EXT_SRV_5V", cat: "pwr", boardScope: "stm2o", from: "EXT_PSU:5V", to: addBBHole("BB3", "T+L1"), note: "외부 5V 2.5A+ 서보 전용 레일 공급 (STM2-O +5V와 완전 분리)" });
+      addWire({ net: "EXT_SRV_5V", cat: "pwr", boardScope: "stm2o", from: addBBHole("BB3", "T+L25"), to: addBBHole("BB3", "T+R1"), note: "외부 5V 모드: BB3 상단 + 좌/우 브리지 연결" });
+      addWire({ net: "STAR_GND",   cat: "gnd", boardScope: "stm2o", from: "EXT_PSU:GND", to: addBBHole("BB3", "T-L3"), note: "외부 전원 GND -> Star Common GND 합류" });
+    } else {
+      /* 3-Board U5V Emergency Split: NO + bridge across BB3 mid-split! 3 isolated + rails! */
+      addWire({ net: "STM1_U5V_ISLAND",  cat: "pwr", boardScope: "all", from: "STM1:CN10-8",  to: addBBHole("BB3", "T+L1"), note: "비상분산 Island 1: STM1 U5V -> BB3 상단좌 + (SRV1~2 전용, 타 +레일 절연)" });
+      addWire({ net: "STM2I_U5V_ISLAND", cat: "pwr", boardScope: "all", from: "STM2I:CN10-8", to: addBBHole("BB3", "T+R1"), note: "비상분산 Island 2: STM2-I U5V -> BB3 상단우 + (SRV3~4 전용, 타 +레일 절연)" });
+      addWire({ net: "STM2O_U5V_ISLAND", cat: "pwr", boardScope: "stm2o", from: "STM2O:CN10-8", to: addBBHole("BB3", "B+R1"), note: "비상분산 Island 3: STM2-O U5V -> BB3 하단우 + (SRV5~6 전용, 타 +레일 절연)" });
+    }
+
+    const srvPins = [
+      { id: "SRV1", hdr: "CN10-4", sig: "PC6", tim: "TIM3_CH1", c0: 26 },
+      { id: "SRV2", hdr: "CN5-2",  sig: "PC7", tim: "TIM3_CH2", c0: 31 },
+      { id: "SRV3", hdr: "CN10-2", sig: "PC8", tim: "TIM3_CH3", c0: 36 },
+      { id: "SRV4", hdr: "CN10-1", sig: "PC9", tim: "TIM3_CH4", c0: 41 },
+      { id: "SRV5", hdr: "CN5-3",  sig: "PB6", tim: "TIM4_CH1", c0: 46 },
+      { id: "SRV6", hdr: "CN7-21", sig: "PB7", tim: "TIM4_CH2", c0: 51 }
+    ];
+    srvPins.forEach((s, idx) => {
+      components.push({ type: "servo", board: "BB3", scope: "stm2o", id: s.id, label: `${s.id} SG90`, idx, col: s.c0 });
+      addTerm(`${s.id}:GND`, { board: s.id, kind: "mod", gender: "F", label: `${s.id} 갈색 GND (암 소켓)` });
+      addTerm(`${s.id}:VCC`, { board: s.id, kind: "mod", gender: "F", label: `${s.id} 적색 +5V (암 소켓)` });
+      addTerm(`${s.id}:PWM`, { board: s.id, kind: "mod", gender: "F", label: `${s.id} 주황 PWM (암 소켓)` });
+
+      const gRail = idx < 3 ? `T-L${6 + idx * 5}` : `T-R${4 + (idx - 3) * 5}`;
+      addWire({ net: "STAR_GND", cat: "gnd", boardScope: "stm2o", from: `${s.id}:GND`, to: addBBHole("BB3", gRail), note: `${s.id} 갈색선 -> 공통 GND` });
+
+      let pRail, pNet;
+      if (powerMode === "ext_5v") {
+        pRail = idx < 3 ? `T+L${6 + idx * 5}` : `T+R${4 + (idx - 3) * 5}`;
+        pNet = "EXT_SRV_5V";
+      } else {
+        if (idx < 2) { pRail = `T+L${6 + idx * 6}`; pNet = "STM1_U5V_ISLAND"; }
+        else if (idx < 4) { pRail = `T+R${4 + (idx - 2) * 6}`; pNet = "STM2I_U5V_ISLAND"; }
+        else { pRail = `B+R${4 + (idx - 4) * 6}`; pNet = "STM2O_U5V_ISLAND"; }
+      }
+      addWire({ net: pNet, cat: "pwr", boardScope: "stm2o", from: `${s.id}:VCC`, to: addBBHole("BB3", pRail), note: `${s.id} 적색선 -> ${pNet} (${pRail})` });
+
+      addWire({ net: `${s.id}_PWM`, cat: "servo", boardScope: "stm2o", from: `${s.id}:PWM`, to: addBBHole("BB3", `a${s.c0}`), note: `${s.id} 주황선 PWM 입력` });
+      addWire({ net: `${s.id}_PWM`, cat: "servo", boardScope: "stm2o", from: `STM2O:${s.hdr}`, to: addBBHole("BB3", `e${s.c0}`), fwMacro: `SRV_${idx}_PIN (${s.sig} ${s.tim})`, note: `50Hz SG90 PWM 600..2400us (${s.sig})` });
+    });
+
+    /* ---------- 7. Inter-MCU Crossed Dual-UART Links (460,800 bps DMA) ---------- */
+    addWire({ net: "UART_STM1_TO_STM2I", cat: "uart", boardScope: "all", from: "STM1:CN5-1",  to: "STM2I:CN9-3", fwMacro: "USART1 TX(PA9)->RX(PA10)", note: "Link A: STM1 PA9(D8 암) -> STM2-I PA10(D2 암) 교차 [M-M]" });
+    addWire({ net: "UART_STM2I_TO_STM1", cat: "uart", boardScope: "all", from: "STM2I:CN5-1", to: "STM1:CN9-3",  fwMacro: "USART1 TX(PA9)->RX(PA10)", note: "Link A: STM2-I PA9(D8 암) -> STM1 PA10(D2 암) 교차 [M-M]" });
+    addWire({ net: "UART_STM1_TO_STM2O", cat: "uart", boardScope: "all", from: "STM1:CN10-4", to: "STM2O:CN9-3", fwMacro: "USART6 TX(PC6)->USART1 RX(PA10)", note: "Link B: STM1 PC6(CN10-4 수) -> STM2-O PA10(D2 암) 교차 [M-F]" });
+    addWire({ net: "UART_STM2O_TO_STM1", cat: "uart", boardScope: "all", from: "STM2O:CN5-1", to: "STM1:CN5-2",  fwMacro: "USART1 TX(PA9)->USART6 RX(PC7)",  note: "Link B: STM2-O PA9(D8 암) -> STM1 PC7(D9 암) 교차 [M-M]" });
+
+    return { powerMode, mcuSpecs, terminals, wires, components };
+  }
+
+  window.buildWiringNetlist = buildWiringNetlist;
+
+  /* ---------- Interactive UI State & Geometry Engine ---------- */
+  const state = {
+    view: "all",
+    powerMode: "ext_5v",
+    catFilter: "all",
+    search: "",
+    hoverGroup: null,
+    lockGroup: null,
+    zoom: 1,
+    panX: 0,
+    panY: 0
+  };
+
+  let currentData = null;
+  let checklistState = {};
+  try { checklistState = JSON.parse(localStorage.getItem("stm32_wiring_chk_v1") || "{}"); } catch (e) {}
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, parent) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  /* Breadboard hole pixel coordinates inside a breadboard origin (bx, by) */
+  const BB_W = 1048;
+  const BB_H = 278;
+  function bbLocalXY(spec) {
+    const mRail = /^([TB])([+-])([LR])(\d+)$/.exec(spec);
+    if (mRail) {
+      const tb = mRail[1];
+      const pol = mRail[2];
+      const lr = mRail[3];
+      const idx = parseInt(mRail[4], 10) - 1; /* 0..24 */
+      const blk = Math.floor(idx / 5);        /* 0..4 (5 blocks of 5 holes!) */
+      const off = idx % 5;                    /* 0..4 */
+      const baseX = (lr === "L") ? 44 : 548;
+      const x = baseX + blk * 94 + off * 16;
+      const y = (tb === "T") ? (pol === "-" ? 22 : 38) : (pol === "-" ? 242 : 258);
+      return { x, y };
+    }
+    const mCol = /^([a-j])(\d+)$/.exec(spec);
+    if (mCol) {
+      const r = mCol[1].charCodeAt(0) - 97;
+      const col = parseInt(mCol[2], 10) - 1;
+      const x = 32 + col * 15.8;
+      const y = r < 5 ? (68 + r * 14) : (158 + (r - 5) * 14);
+      return { x, y };
+    }
+    return { x: 0, y: 0 };
+  }
+
+  function renderBreadboard(parent, bbId, bx, by, title, posMap, titlePos) {
+    const g = el("g", { transform: `translate(${bx},${by})`, class: "bb-unit" }, parent);
+    el("rect", { x: 0, y: 0, width: BB_W, height: BB_H, rx: 8, fill: "var(--bb-body)", stroke: "var(--bb-border)", "stroke-width": 1.6 }, g);
+
+    const tx = titlePos ? (titlePos.x - bx) : 0;
+    const ty = titlePos ? (titlePos.y - by) : -16;
+    el("rect", { x: tx, y: ty - 15, width: 310, height: 22, rx: 4, fill: "#171e2b", stroke: "#3a475e", "stroke-width": 1 }, g);
+    el("text", { x: tx + 10, y: ty, fill: "#e6edf3", "font-size": 11.5, "font-weight": 600, "font-family": "var(--font-mono)" }, g).textContent = title;
+
+    /* Split power bus stripes (visible center gap at x=506..540!) */
+    [22, 242].forEach((ry) => {
+      el("line", { x1: 38, y1: ry - 7, x2: 504, y2: ry - 7, stroke: "#2563eb", "stroke-width": 2 }, g);
+      el("line", { x1: 542, y1: ry - 7, x2: 1008, y2: ry - 7, stroke: "#2563eb", "stroke-width": 2 }, g);
+    });
+    [38, 258].forEach((ry) => {
+      el("line", { x1: 38, y1: ry + 7, x2: 504, y2: ry + 7, stroke: "#dc2626", "stroke-width": 2 }, g);
+      el("line", { x1: 542, y1: ry + 7, x2: 1008, y2: ry + 7, stroke: "#dc2626", "stroke-width": 2 }, g);
+    });
+
+    /* Center split markers ("중간 단절") */
+    [30, 250].forEach((cy) => {
+      el("line", { x1: 523, y1: cy - 12, x2: 523, y2: cy + 12, stroke: "#b91c1c", "stroke-width": 1.6, "stroke-dasharray": "3 2" }, g);
+      el("rect", { x: 506, y: cy - 7, width: 34, height: 14, rx: 3, fill: "#fee2e2", stroke: "#dc2626", "stroke-width": 0.9 }, g);
+      const t = el("text", { x: 523, y: cy + 3.5, "text-anchor": "middle", fill: "#991b1b", "font-size": 9.5, "font-weight": 700 }, g);
+      t.textContent = "단절";
+    });
+
+    /* Rail polarity signs */
+    [["-", 25, "#1d4ed8"], ["+", 41, "#b91c1c"], ["-", 245, "#1d4ed8"], ["+", 261, "#b91c1c"]].forEach(([sym, y, col]) => {
+      el("text", { x: 18, y, fill: col, "font-size": 12, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = sym;
+      el("text", { x: 1022, y, fill: col, "font-size": 12, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = sym;
+    });
+
+    /* Highlightable internal bus strips (4x2 = 8 half-rails) */
+    const railStrips = [
+      ["T-L", 38, 15, 468, 13], ["T-R", 542, 15, 468, 13],
+      ["T+L", 38, 31, 468, 13], ["T+R", 542, 31, 468, 13],
+      ["B-L", 38, 235, 468, 13], ["B-R", 542, 235, 468, 13],
+      ["B+L", 38, 251, 468, 13], ["B+R", 542, 251, 468, 13]
+    ];
+    railStrips.forEach(([key, x, y, w, h]) => {
+      el("rect", { x, y, width: w, height: h, rx: 3, class: "strip-hi", "data-strip": `${bbId}:${key}` }, g);
+    });
+
+    /* Center DIP ravine */
+    el("rect", { x: 20, y: 136, width: BB_W - 40, height: 12, rx: 2, fill: "var(--bb-ravine)" }, g);
+
+    /* Highlightable vertical 5-pin strips (a..e and f..j for cols 1..63) */
+    for (let c = 1; c <= 63; c++) {
+      const cx = 32 + (c - 1) * 15.8;
+      el("rect", { x: cx - 5.5, y: 62, width: 11, height: 68, rx: 2, class: "strip-hi", "data-strip": `${bbId}:top:${c}` }, g);
+      el("rect", { x: cx - 5.5, y: 152, width: 11, height: 68, rx: 2, class: "strip-hi", "data-strip": `${bbId}:bot:${c}` }, g);
+      if (c === 1 || c % 5 === 0 || c === 63) {
+        const lbl = el("text", { x: cx, y: 58, "text-anchor": "middle", fill: "#52525b", "font-size": 9.5, "font-family": "var(--font-mono)" }, g);
+        lbl.textContent = String(c);
+      }
+    }
+
+    /* Row letters a..e, f..j */
+    "abcdefghij".split("").forEach((ch, r) => {
+      const ry = r < 5 ? (68 + r * 14) : (158 + (r - 5) * 14);
+      el("text", { x: 14, y: ry + 3.5, fill: "#52525b", "font-size": 9.5, "font-family": "var(--font-mono)" }, g).textContent = ch;
+    });
+
+    /* Draw power rail holes (5 blocks x 5 holes per half) */
+    ["T-", "T+", "B-", "B+"].forEach((rp) => {
+      ["L", "R"].forEach((lr) => {
+        for (let i = 1; i <= 25; i++) {
+          const spec = `${rp}${lr}${i}`;
+          const tid = `${bbId}:${spec}`;
+          const p = bbLocalXY(spec);
+          const attrs = { x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2, rx: 1, fill: "var(--bb-hole)" };
+          if (currentData && currentData.terminals[tid]) {
+            attrs.class = "pin-hit term-pad";
+            attrs["data-term"] = tid;
+          }
+          el("rect", attrs, g);
+          posMap[tid] = { x: bx + p.x, y: by + p.y };
+        }
+      });
+    });
+
+    /* Draw center 63 x 10 holes */
+    for (let c = 1; c <= 63; c++) {
+      for (let r = 0; r < 10; r++) {
+        const ch = String.fromCharCode(97 + r);
+        const spec = `${ch}${c}`;
+        const tid = `${bbId}:${spec}`;
+        const p = bbLocalXY(spec);
+        const attrs = { x: p.x - 2.3, y: p.y - 2.3, width: 4.6, height: 4.6, rx: 0.8, fill: "var(--bb-hole)" };
+        if (currentData && currentData.terminals[tid]) {
+          attrs.class = "pin-hit term-pad";
+          attrs["data-term"] = tid;
+        }
+        el("rect", attrs, g);
+        posMap[tid] = { x: bx + p.x, y: by + p.y };
+      }
+    }
+  }
+
+  function renderNucleo(parent, mcuId, spec, nx, ny, posMap) {
+    const leftPins = spec.pins.filter((p) => p[3] === "left");
+    const rightPins = spec.pins.filter((p) => p[3] === "right");
+    const maxRows = Math.max(leftPins.length, rightPins.length);
+    const w = 310;
+    const h = 68 + maxRows * 20 + (mcuId === "STM2I" ? 34 : 12);
+    const g = el("g", { transform: `translate(${nx},${ny})` }, parent);
+
+    el("rect", { x: 0, y: 0, width: w, height: h, rx: 8, fill: "var(--pcb-white)", stroke: "var(--pcb-border)", "stroke-width": 1.6 }, g);
+    /* ST-LINK top band */
+    el("rect", { x: 0, y: 0, width: w, height: 34, rx: 8, fill: "#1e293b" }, g);
+    el("rect", { x: 0, y: 24, width: w, height: 10, fill: "#1e293b" }, g);
+    el("text", { x: 12, y: 21, fill: "#f8fafc", "font-size": 12.5, "font-weight": 700 }, g).textContent = spec.title;
+    el("text", { x: w - 10, y: 21, "text-anchor": "end", fill: "#94a3b8", "font-size": 10.5, "font-family": "var(--font-mono)" }, g).textContent = "USART2 VCP";
+    el("text", { x: w / 2, y: 50, "text-anchor": "middle", fill: "#334155", "font-size": 10.5, "font-family": "var(--font-mono)" }, g).textContent = spec.sub;
+
+    /* PA0 Forbidden warning badge on STM2-I */
+    if (mcuId === "STM2I") {
+      el("rect", { x: 64, y: h - 26, width: 182, height: 18, rx: 4, fill: "#fee2e2", stroke: "#dc2626" }, g);
+      el("text", { x: 155, y: h - 14, "text-anchor": "middle", fill: "#991b1b", "font-size": 10, "font-weight": 700 }, g).textContent = "PA0(TC 3.3V) 5V ECHO 금지";
+    }
+
+    function drawSide(list, isLeft) {
+      list.forEach(([hdr, sig, gender], i) => {
+        const py = 64 + i * 20;
+        const px = isLeft ? 14 : (w - 14);
+        const tid = `${mcuId}:${hdr}`;
+        posMap[tid] = { x: nx + px, y: ny + py };
+
+        if (gender === "M") {
+          el("rect", { x: px - 5, y: py - 5, width: 10, height: 10, fill: "var(--pin-male)", stroke: "#785a12", "stroke-width": 1.2, class: "pin-hit term-pad", "data-term": tid }, g);
+        } else {
+          el("circle", { cx: px, cy: py, r: 5, fill: "var(--pin-female-bg)", stroke: "var(--pin-female-stroke)", "stroke-width": 1.8, class: "pin-hit term-pad", "data-term": tid }, g);
+        }
+
+        const tx = isLeft ? (px + 10) : (px - 10);
+        const anchor = isLeft ? "start" : "end";
+        const lbl = el("text", { x: tx, y: py + 3.5, "text-anchor": anchor, fill: "#0f172a", "font-size": 10.5, "font-weight": 600, "font-family": "var(--font-mono)" }, g);
+        lbl.textContent = `${hdr} ${sig}[${gender === "M" ? "수" : "암"}]`;
+      });
+    }
+    drawSide(leftPins, true);
+    drawSide(rightPins, false);
+  }
+
+  function renderComponents(parent, data, bbOrigins, posMap, visibleBoards) {
+    const g = el("g", { class: "comp-layer" }, parent);
+
+    data.components.forEach((c) => {
+      if (!visibleBoards.includes(c.board)) return;
+      const bo = bbOrigins[c.board];
+
+      if (c.type === "button") {
+        const p1 = bbLocalXY(`e${c.col}`);
+        const p2 = bbLocalXY(`f${c.col}`);
+        const x = bo.x + p1.x - 11, y = bo.y + p1.y - 3, w = 22, h = (p2.y - p1.y) + 6;
+        const bg = el("g", { class: "comp-focusable pin-hit", "data-group": c.group || "" }, g);
+        el("rect", { x, y, width: w, height: h, rx: 3, fill: "#27272a", stroke: "#71717a", "stroke-width": 1.2, class: "comp-outline" }, bg);
+        el("circle", { cx: x + w/2, cy: y + h/2, r: 5.5, fill: c.label === "READY" ? "#2563eb" : "#52525b" }, bg);
+        el("text", { x: x + w/2, y: y - 4, "text-anchor": "middle", fill: "#18181b", "font-size": 8.2, "font-weight": 700, "font-family": "var(--font-mono)" }, bg).textContent = c.label;
+      } else if (c.type === "ic16") {
+        const p1 = bbLocalXY(`e${c.col}`);
+        const p2 = bbLocalXY(`f${c.col+7}`);
+        const x = bo.x + p1.x - 5, y = bo.y + p1.y + 1, w = (p2.x - p1.x) + 10, h = (p2.y - p1.y) - 2;
+        for (let p = 0; p < 8; p++) {
+          const pt = bbLocalXY(`e${c.col + p}`);
+          const pb = bbLocalXY(`f${c.col + p}`);
+          el("rect", {
+            x: bo.x + pt.x - 2.2, y: bo.y + pt.y - 2.5, width: 4.4, height: 5,
+            fill: "#cbd5e1", stroke: "#475569", "stroke-width": 0.7,
+            class: "pin-hit term-pad", "data-term": `${c.board}:e${c.col + p}`
+          }, g);
+          el("rect", {
+            x: bo.x + pb.x - 2.2, y: bo.y + pb.y - 2.5, width: 4.4, height: 5,
+            fill: "#cbd5e1", stroke: "#475569", "stroke-width": 0.7,
+            class: "pin-hit term-pad", "data-term": `${c.board}:f${c.col + p}`
+          }, g);
+        }
+        el("rect", { x, y, width: w, height: h, rx: 2, fill: "#18181b", stroke: "#52525b", "stroke-width": 1.2 }, g);
+        /* Left half-moon orientation notch + Pin 1 bottom-left dot */
+        el("path", { d: `M ${x} ${y + h/2 - 4} A 4 4 0 0 1 ${x} ${y + h/2 + 4}`, fill: "#27272a", stroke: "#71717a", "stroke-width": 0.9 }, g);
+        el("circle", { cx: x + 7, cy: y + h - 5, r: 2, fill: "#e4e4e7" }, g);
+        el("text", { x: x + 6, y: y + 8.5, fill: "#a1a1aa", "font-size": 7.5, "font-family": "var(--font-mono)" }, g).textContent = "16";
+        el("text", { x: x + w - 5, y: y + 8.5, "text-anchor": "end", fill: "#a1a1aa", "font-size": 7.5, "font-family": "var(--font-mono)" }, g).textContent = "9";
+        el("text", { x: x + 12, y: y + h - 3, fill: "#a1a1aa", "font-size": 7.5, "font-family": "var(--font-mono)" }, g).textContent = "1";
+        el("text", { x: x + w - 5, y: y + h - 3, "text-anchor": "end", fill: "#a1a1aa", "font-size": 7.5, "font-family": "var(--font-mono)" }, g).textContent = "8";
+        el("text", { x: x + w/2, y: y + h/2 + 3, "text-anchor": "middle", fill: "#f4f4f5", "font-size": 9.5, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = `${c.id} 74HC595`;
+      } else if (c.type === "resistor") {
+        const p1 = bbLocalXY(c.from), p2 = bbLocalXY(c.to);
+        const x1 = bo.x + p1.x, y1 = bo.y + p1.y, x2 = bo.x + p2.x, y2 = bo.y + p2.y;
+        const rg = el("g", { class: "comp-focusable pin-hit", "data-group": c.group || "" }, g);
+        if (c.orient === "h") {
+          el("line", { x1, y1, x2, y2, stroke: "#94a3b8", "stroke-width": 1.8 }, rg);
+          const mx = (x1 + x2) / 2, my = y1;
+          el("rect", { x: mx - 7.5, y: my - 3.8, width: 15, height: 7.6, rx: 2.2, fill: "#d6b88b", stroke: "#785a32", "stroke-width": 0.9, class: "comp-outline" }, rg);
+          c.bands.forEach((col, bi) => {
+            el("rect", { x: mx - 5 + bi * 3, y: my - 3.3, width: 1.8, height: 6.6, fill: col }, rg);
+          });
+        } else if (c.orient === "L") {
+          el("path", { d: `M ${x1} ${y1} L ${x2} ${y1} L ${x2} ${y2}`, fill: "none", stroke: "#94a3b8", "stroke-width": 1.8 }, rg);
+          const mx = x2, my = bo.y + 141;
+          el("rect", { x: mx - 4.4, y: my - 8, width: 8.8, height: 16, rx: 2.5, fill: "#d6b88b", stroke: "#785a32", "stroke-width": 0.9, class: "comp-outline" }, rg);
+          c.bands.forEach((col, bi) => {
+            el("rect", { x: mx - 3.9, y: my - 5.5 + bi * 3.2, width: 7.8, height: 1.8, fill: col }, rg);
+          });
+        } else {
+          if (Math.abs(x1 - x2) > 1) {
+            el("path", { d: `M ${x1} ${y1} L ${x1} ${y2} L ${x2} ${y2}`, fill: "none", stroke: "#94a3b8", "stroke-width": 1.8 }, rg);
+          } else {
+            el("line", { x1, y1, x2, y2, stroke: "#94a3b8", "stroke-width": 1.8 }, rg);
+          }
+          const mx = x1, my = bo.y + 141;
+          el("rect", { x: mx - 4.6, y: my - 8.5, width: 9.2, height: 17, rx: 2.6, fill: "#d6b88b", stroke: "#785a32", "stroke-width": 0.9, class: "comp-outline" }, rg);
+          c.bands.forEach((col, bi) => {
+            el("rect", { x: mx - 4.1, y: my - 5.8 + bi * 3.3, width: 8.2, height: 1.9, fill: col }, rg);
+          });
+        }
+      } else if (c.type === "buzzer") {
+        /* 2-pin passive buzzer across h[c0+2] (+) and h[c0] (-) with 2-hole (5.08mm) real spacing */
+        const pPlus = bbLocalXY(c.from), pMinus = bbLocalXY(c.to);
+        const bg = el("g", { class: "comp-focusable pin-hit", "data-group": c.group || "" }, g);
+        const shortLbl = c.label.replace("BUZ", "BZ");
+        const cx = bo.x + (pPlus.x + pMinus.x) / 2, cy = bo.y + pPlus.y;
+        el("line", { x1: bo.x + pMinus.x, y1: cy, x2: bo.x + pPlus.x, y2: cy, stroke: "#94a3b8", "stroke-width": 1.8 }, bg);
+        el("circle", { cx, cy, r: 12, fill: "#1e293b", stroke: "#94a3b8", "stroke-width": 1.3, class: "comp-outline" }, bg);
+        el("circle", { cx, cy: cy - 4.5, r: 2.1, fill: "#0f172a" }, bg);
+        el("text", { x: cx, y: cy + 5, "text-anchor": "middle", fill: "#f8fafc", "font-size": 7.8, "font-weight": 700, "font-family": "var(--font-mono)" }, bg).textContent = shortLbl;
+        el("text", { x: cx + 7.2, y: cy - 1.5, "text-anchor": "middle", fill: "#fca5a5", "font-size": 7.2, "font-weight": 700, "font-family": "var(--font-mono)" }, bg).textContent = "+";
+        el("text", { x: cx - 7.2, y: cy - 1.5, "text-anchor": "middle", fill: "#93c5fd", "font-size": 7.5, "font-weight": 700, "font-family": "var(--font-mono)" }, bg).textContent = "-";
+      } else if (c.type === "lcd") {
+        const lx = bo.x + 176, ly = bo.y + BB_H + 108, lw = 164, lh = 56;
+        el("rect", { x: lx, y: ly, width: lw, height: lh, rx: 6, fill: "#1e3a2f", stroke: "#3f7d58", "stroke-width": 1.4 }, g);
+        el("rect", { x: lx + 8, y: ly + 20, width: lw - 16, height: 28, rx: 2, fill: "#2f6f4e" }, g);
+        el("text", { x: lx + 10, y: ly + 14, fill: "#d1fae5", "font-size": 10, "font-weight": 600, "font-family": "var(--font-mono)" }, g).textContent = c.label;
+        ["GND", "VCC", "SDA", "SCL"].forEach((p, pi) => {
+          const px = lx + 26 + pi * 37, py = ly;
+          const tid = `${c.id}:${p}`;
+          posMap[tid] = { x: px, y: py };
+          el("rect", { x: px - 4, y: py - 4, width: 8, height: 8, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": tid }, g);
+          el("text", { x: px, y: py + 38, "text-anchor": "middle", fill: "#ecfdf5", "font-size": 9.5, "font-family": "var(--font-mono)" }, g).textContent = p;
+        });
+      } else if (c.type === "dot8x8") {
+        /* Full 16-pin 1088AS/1088BS 8x8 Dot Matrix: Top pins 16..9, Bottom pins 1..8 */
+        const dx = bo.x + 296 + c.idx * 236, dy = bo.y - 248, dw = 184, dh = 100;
+        el("rect", { x: dx, y: dy, width: dw, height: dh, rx: 6, fill: "#1a1418", stroke: "#883945", "stroke-width": 1.5 }, g);
+        el("rect", { x: dx + 8, y: dy + 28, width: 102, height: 44, rx: 3, fill: "#0e1117", stroke: "#2b3547", "stroke-width": 0.9 }, g);
+        for (let r = 0; r < 8; r++) {
+          for (let col = 0; col < 8; col++) {
+            el("circle", { cx: dx + 16 + col * 12.2, cy: dy + 33.5 + r * 4.7, r: 1.55, fill: "#dc2626", opacity: 0.78 }, g);
+          }
+        }
+        el("text", { x: dx + 116, y: dy + 43, fill: "#fecaca", "font-size": 10.5, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = c.id;
+        el("text", { x: dx + 116, y: dy + 55, fill: "#cbd5e1", "font-size": 8.5, "font-family": "var(--font-mono)" }, g).textContent = "1088AS/BS";
+        el("text", { x: dx + 116, y: dy + 66, fill: "#94a3b8", "font-size": 8.2, "font-family": "var(--font-mono)" }, g).textContent = "8x8 16-PIN";
+
+        /* Top row: Pin 16..9 left-to-right */
+        for (let i = 0; i < 8; i++) {
+          const pinNum = 16 - i;
+          const pm = c.pinMeta[pinNum];
+          const px = dx + 15 + i * 22, py = dy;
+          const tid = `${c.id}:P${pinNum}`;
+          posMap[tid] = { x: px, y: py };
+          el("rect", { x: px - 3.6, y: py - 3.6, width: 7.2, height: 7.2, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": tid }, g);
+          el("text", { x: px, y: dy + 13, "text-anchor": "middle", fill: "#e2e8f0", "font-size": 8.2, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = String(pinNum);
+          el("text", { x: px, y: dy + 23, "text-anchor": "middle", fill: pm.kind === "col" ? "#93c5fd" : "#fcd34d", "font-size": 8, "font-weight": 600, "font-family": "var(--font-mono)" }, g).textContent = pm.role;
+        }
+        /* Bottom row: Pin 1..8 left-to-right */
+        for (let i = 0; i < 8; i++) {
+          const pinNum = 1 + i;
+          const pm = c.pinMeta[pinNum];
+          const px = dx + 15 + i * 22, py = dy + dh;
+          const tid = `${c.id}:P${pinNum}`;
+          posMap[tid] = { x: px, y: py };
+          el("rect", { x: px - 3.6, y: py - 3.6, width: 7.2, height: 7.2, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": tid }, g);
+          el("text", { x: px, y: dy + dh - 16, "text-anchor": "middle", fill: pm.kind === "col" ? "#93c5fd" : "#fcd34d", "font-size": 8, "font-weight": 600, "font-family": "var(--font-mono)" }, g).textContent = pm.role;
+          el("text", { x: px, y: dy + dh - 6.5, "text-anchor": "middle", fill: "#e2e8f0", "font-size": 8.2, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = String(pinNum);
+        }
+      } else if (c.type === "hcsr04") {
+        const ux = bo.x + 366 + c.idx * 102, uy = bo.y - 144, uw = 88, uh = 58;
+        el("rect", { x: ux, y: uy, width: uw, height: uh, rx: 5, fill: "#163554", stroke: "#3b82f6", "stroke-width": 1.3 }, g);
+        el("circle", { cx: ux + 24, cy: uy + 24, r: 12, fill: "#cbd5e1", stroke: "#475569" }, g);
+        el("circle", { cx: ux + 64, cy: uy + 24, r: 12, fill: "#cbd5e1", stroke: "#475569" }, g);
+        el("text", { x: ux + uw/2, y: uy + 48, "text-anchor": "middle", fill: "#dbeafe", "font-size": 10, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = c.id;
+        ["VCC", "TRIG", "ECHO", "GND"].forEach((p, pi) => {
+          const px = ux + 14 + pi * 20, py = uy + uh;
+          const tid = `${c.id}:${p}`;
+          posMap[tid] = { x: px, y: py };
+          el("rect", { x: px - 3.5, y: py - 3.5, width: 7, height: 7, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": tid }, g);
+        });
+      } else if (c.type === "servo") {
+        const sx = bo.x + 410 + c.idx * 94, sy = bo.y - 144, sw = 80, sh = 58;
+        el("rect", { x: sx, y: sy, width: sw, height: sh, rx: 5, fill: "#1e3a5f", stroke: "#60a5fa", "stroke-width": 1.3 }, g);
+        el("circle", { cx: sx + 22, cy: sy + 24, r: 10, fill: "#f8fafc", stroke: "#475569" }, g);
+        el("text", { x: sx + 54, y: sy + 28, "text-anchor": "middle", fill: "#e0f2fe", "font-size": 10.5, "font-weight": 700, "font-family": "var(--font-mono)" }, g).textContent = c.id;
+        ["GND", "VCC", "PWM"].forEach((p, pi) => {
+          const px = sx + 18 + pi * 22, py = sy + sh;
+          const tid = `${c.id}:${p}`;
+          posMap[tid] = { x: px, y: py };
+          el("circle", { cx: px, cy: py, r: 4.5, fill: "var(--pin-female-bg)", stroke: "var(--pin-female-stroke)", "stroke-width": 1.5, class: "pin-hit term-pad", "data-term": tid }, g);
+        });
+      } else if (c.type === "psu") {
+        const px = bo.x + 20, py = bo.y - 140, pw = 180, ph = 52;
+        el("rect", { x: px, y: py, width: pw, height: ph, rx: 6, fill: "#2a1618", stroke: "#dc2626", "stroke-width": 1.5 }, g);
+        el("text", { x: px + 10, y: py + 22, fill: "#fecaca", "font-size": 11.5, "font-weight": 700 }, g).textContent = c.label;
+        el("text", { x: px + 10, y: py + 40, fill: "#fca5a5", "font-size": 10, "font-family": "var(--font-mono)" }, g).textContent = "+5V / GND (서보 전용)";
+        posMap["EXT_PSU:5V"] = { x: px + 44, y: py + ph };
+        posMap["EXT_PSU:GND"] = { x: px + 132, y: py + ph };
+        el("rect", { x: px + 40, y: py + ph - 4, width: 8, height: 8, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": "EXT_PSU:5V" }, g);
+        el("rect", { x: px + 128, y: py + ph - 4, width: 8, height: 8, fill: "var(--pin-male)", stroke: "#785a12", class: "pin-hit term-pad", "data-term": "EXT_PSU:GND" }, g);
+      }
+    });
+  }
+
+  /* Dedicated Gutter & Vertical Highway Orthogonal Channel Router (Left-Edge Interval Packer) */
+  function createChannelRouter(data, bbOrigins, layouts) {
+    const hBands = new Map();
+    const vBands = new Map();
+
+    const mcuToBB = { STM1: "BB1", STM2I: "BB2", STM2O: "BB3" };
+    const lcdToBB = { LCD1: "BB1", LCD2: "BB2", LCD3: "BB3" };
+    const bbToMcu = { BB1: "STM1", BB2: "STM2I", BB3: "STM2O" };
+
+    const compByEnds = new Map();
+    data.components.forEach((c) => {
+      if (c.type === "resistor") {
+        compByEnds.set(`${c.board}:${c.from}__${c.board}:${c.to}`, c);
+        compByEnds.set(`${c.board}:${c.to}__${c.board}:${c.from}`, c);
+      }
+    });
+
+    function packInterval(store, key, base, dir, pitch, a, b, grp) {
+      if (!store.has(key)) store.set(key, []);
+      const tracks = store.get(key);
+      const lo = Math.min(a, b) - 1.5;
+      const hi = Math.max(a, b) + 1.5;
+      for (let t = 0; t < tracks.length; t++) {
+        const segs = tracks[t];
+        let conflict = false;
+        for (let i = 0; i < segs.length; i++) {
+          const s = segs[i];
+          if (s.grp !== grp && !(s.hi < lo || s.lo > hi)) {
+            conflict = true;
+            break;
+          }
+        }
+        if (!conflict) {
+          segs.push({ lo, hi, grp });
+          return base + dir * t * pitch;
+        }
+      }
+      tracks.push([{ lo, hi, grp }]);
+      return base + dir * (tracks.length - 1) * pitch;
+    }
+
+    const NX = 96;
+    const NW = 310;
+    const BX = 528;
+
+    function mcuBottomY(bb) {
+      const mcu = bbToMcu[bb];
+      const L = layouts[mcu];
+      if (!L) return 0;
+      const spec = data.mcuSpecs[mcu];
+      const leftCnt = spec.pins.filter((p) => p[3] === "left").length;
+      const rightCnt = spec.pins.filter((p) => p[3] === "right").length;
+      const maxRows = Math.max(leftCnt, rightCnt);
+      return L.ny + 68 + maxRows * 20 + (mcu === "STM2I" ? 34 : 12);
+    }
+
+    function gutterSpec(gid, w) {
+      /* Returns { baseY, dirY, pitchY } for horizontal gutter gid */
+      if (gid === "BB1:matUpper") {
+        return { baseY: bbOrigins.BB1.y - 258, dirY: -1, pitchY: 3.8 };
+      }
+      const [bb, side] = gid.split(":");
+      const bo = bbOrigins[bb];
+      if (side === "top") {
+        if (bb === "BB1") {
+          if (w.group && w.group.startsWith("DOT_ROW")) {
+            return { baseY: bo.y - 108, dirY: -1, pitchY: 3.8 };
+          }
+          if (w.group && w.group.startsWith("DOT_MAT")) {
+            return { baseY: bo.y - 58, dirY: -1, pitchY: 3.8 };
+          }
+          return { baseY: bo.y - 14, dirY: -1, pitchY: 3.8 };
+        }
+        return { baseY: bo.y - 14, dirY: -1, pitchY: 3.8 };
+      }
+      /* Bottom gutter sits strictly below BOTH Breadboard AND Nucleo PCB */
+      const floorY = Math.max(bo.y + BB_H, mcuBottomY(bb));
+      return { baseY: floorY + 12, dirY: 1, pitchY: 3.8 };
+    }
+
+    function packGutterH(gid, w, x1, x2) {
+      const gs = gutterSpec(gid, w);
+      const subKey = (gid === "BB1:top")
+        ? (w.group.startsWith("DOT_ROW") ? "BB1:topRow" : (w.group.startsWith("DOT_MAT") ? "BB1:topCol" : "BB1:topLow"))
+        : gid;
+      return packInterval(hBands, subKey, gs.baseY, gs.dirY, gs.pitchY, x1, x2, w.group);
+    }
+
+    function approxGutterY(gid, w) {
+      return gutterSpec(gid, w).baseY;
+    }
+
+    function packHwyL(y1, y2, grp) {
+      return packInterval(vBands, "hwyL", NX - 12, -1, 4.4, y1, y2, grp);
+    }
+    function packHwyC(y1, y2, grp) {
+      return packInterval(vBands, "hwyC", BX - 12, -1, 4.0, y1, y2, grp);
+    }
+    function packHwyCMcu(y1, y2, grp) {
+      return packInterval(vBands, "hwyCMcu", NX + NW + 12, 1, 4.0, y1, y2, grp);
+    }
+    function packHwyR(y1, y2, grp) {
+      return packInterval(vBands, "hwyR", BX + BB_W + 12, 1, 4.2, y1, y2, grp);
+    }
+
+    /* Inter-Matrix vertical drop corridors around MAT1 (bx+296..480), MAT2 (bx+532..716), MAT3 (bx+768..952) */
+    const matGapSpecs = [
+      { key: "matGap0", baseX: BX + 286, dir: -1 },
+      { key: "matGap1", baseX: BX + 490, dir: 1 },
+      { key: "matGap2", baseX: BX + 726, dir: 1 },
+      { key: "matGap3", baseX: BX + 962, dir: 1 }
+    ];
+
+    function pickMatGap(px, targetX, y1, y2, grp) {
+      let bestIdx = 0;
+      let bestScore = Infinity;
+      matGapSpecs.forEach((g, idx) => {
+        const score = Math.abs(px - g.baseX) + 0.45 * Math.abs(targetX - g.baseX);
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      });
+      const g = matGapSpecs[bestIdx];
+      return packInterval(vBands, g.key, g.baseX, g.dir, 3.8, y1, y2, grp);
+    }
+
+    function classifyEnd(tid) {
+      const t = data.terminals[tid];
+      if (t.kind === "mcu") {
+        return {
+          type: t.side === "left" ? "mcu-left" : "mcu-right",
+          bb: mcuToBB[t.board],
+          term: t
+        };
+      }
+      if (t.kind === "bb") {
+        const isTop = /^(T[+-]|[a-e]\d+)/.test(t.spec);
+        const isRail = /^[TB][+-]/.test(t.spec);
+        return {
+          type: isTop ? "bb-top" : "bb-bot",
+          bb: t.board,
+          isRail,
+          spec: t.spec,
+          term: t
+        };
+      }
+      /* Peripheral modules */
+      if (t.board.startsWith("MAT")) {
+        return { type: t.edge === "top" ? "mod-top-mat" : "mod-bot", bb: "BB1", term: t };
+      }
+      if (t.board.startsWith("LCD")) {
+        return { type: "mod-top-lcd", bb: lcdToBB[t.board], term: t };
+      }
+      if (t.board.startsWith("US")) {
+        return { type: "mod-bot", bb: "BB2", term: t };
+      }
+      return { type: "mod-bot", bb: "BB3", term: t };
+    }
+
+    function ptsToD(pts) {
+      const clean = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const prev = clean[clean.length - 1];
+        const cur = pts[i];
+        if (Math.abs(prev.x - cur.x) < 0.2 && Math.abs(prev.y - cur.y) < 0.2) continue;
+        if (clean.length >= 2) {
+          const pp = clean[clean.length - 2];
+          const colX = Math.abs(pp.x - prev.x) < 0.2 && Math.abs(prev.x - cur.x) < 0.2;
+          const colY = Math.abs(pp.y - prev.y) < 0.2 && Math.abs(prev.y - cur.y) < 0.2;
+          if (colX || colY) {
+            clean[clean.length - 1] = cur;
+            continue;
+          }
+        }
+        clean.push(cur);
+      }
+      return clean.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+    }
+
+    function resolveToGutter(endInfo, p, otherInfo, otherP, w) {
+      if (endInfo.type === "bb-top" || endInfo.type === "mod-bot") {
+        return { gid: `${endInfo.bb}:top`, x: p.x, prefix: [p] };
+      }
+      if (endInfo.type === "bb-bot" || endInfo.type === "mod-top-lcd") {
+        return { gid: `${endInfo.bb}:bot`, x: p.x, prefix: [p] };
+      }
+      if (endInfo.type === "mod-top-mat") {
+        /* If other end is bb-bot on BB1, stay in BB1:matUpper and wrap directly via Highway C/R! */
+        if (otherInfo.type === "bb-bot") {
+          return { gid: "BB1:matUpper", x: p.x, prefix: [p] };
+        }
+        /* Otherwise allocate exact inter-matrix vertical gap lane first, then pack matUpper horizontal span once */
+        const bo = bbOrigins.BB1;
+        const xGap = pickMatGap(p.x, otherP.x, bo.y - 270, bo.y - 70, w.group);
+        const yUp = packGutterH("BB1:matUpper", w, p.x, xGap);
+        return {
+          gid: "BB1:top",
+          x: xGap,
+          prefix: [p, { x: p.x, y: yUp }, { x: xGap, y: yUp }]
+        };
+      }
+      return null;
+    }
+
+    function route(w, p1, p2) {
+      /* 0. Physical through-hole component leads (resistors & bulk capacitor) */
+      if (w.isLead) {
+        const comp = compByEnds.get(`${w.from}__${w.to}`);
+        if (comp && comp.orient === "L") {
+          const pFrom = (w.from === `${comp.board}:${comp.from}`) ? p1 : p2;
+          const pTo = (pFrom === p1) ? p2 : p1;
+          return ptsToD([pFrom, { x: pTo.x, y: pFrom.y }, pTo]);
+        }
+        if (Math.abs(p1.x - p2.x) > 1 && Math.abs(p1.y - p2.y) > 1) {
+          return ptsToD([p1, { x: p1.x, y: p2.y }, p2]);
+        }
+        return ptsToD([p1, p2]);
+      }
+
+      const e1 = classifyEnd(w.from);
+      const e2 = classifyEnd(w.to);
+
+      /* 1. Short local same-BB strip-to-rail jumper inside internal rail margin */
+      if (e1.bb === e2.bb && Math.abs(p1.x - p2.x) < 185) {
+        const bo = bbOrigins[e1.bb];
+        if (e1.type === "bb-top" && e2.type === "bb-top" && (e1.isRail !== e2.isRail)) {
+          const railSpec = e1.isRail ? e1.spec : e2.spec;
+          if (railSpec.startsWith("T+")) {
+            const ym = packInterval(hBands, `${e1.bb}:inTop`, bo.y + 48.5, 1, 3.6, p1.x, p2.x, w.group);
+            if (ym <= bo.y + 54) {
+              return ptsToD([p1, { x: p1.x, y: ym }, { x: p2.x, y: ym }, p2]);
+            }
+          }
+        }
+        if (e1.type === "bb-bot" && e2.type === "bb-bot" && (e1.isRail !== e2.isRail)) {
+          const ym = packInterval(hBands, `${e1.bb}:inBot`, bo.y + 221, 1, 3.6, p1.x, p2.x, w.group);
+          if (ym <= bo.y + 233) {
+            return ptsToD([p1, { x: p1.x, y: ym }, { x: p2.x, y: ym }, p2]);
+          }
+        }
+        /* Short mid-split bridge on same rail (L25 <-> R1) */
+        if (e1.isRail && e2.isRail && e1.type === e2.type && Math.abs(p1.y - p2.y) < 2) {
+          const ym = e1.type === "bb-top"
+            ? packInterval(hBands, `${e1.bb}:splitTop`, bo.y - 7, -1, 3.8, p1.x, p2.x, w.group)
+            : packInterval(hBands, `${e1.bb}:splitBot`, bo.y + BB_H + 7, 1, 3.8, p1.x, p2.x, w.group);
+          return ptsToD([p1, { x: p1.x, y: ym }, { x: p2.x, y: ym }, p2]);
+        }
+      }
+
+      const isMcu1 = e1.type.startsWith("mcu-");
+      const isMcu2 = e2.type.startsWith("mcu-");
+
+      /* 2. Inter-MCU direct link (Dual-UART crossover cables) */
+      if (isMcu1 && isMcu2) {
+        const bridgeGid = `${e1.bb}:bot`;
+        const yApprox = approxGutterY(bridgeGid, w);
+        const x1 = e1.type === "mcu-left"
+          ? packHwyL(p1.y, yApprox, w.group)
+          : packHwyCMcu(p1.y, yApprox, w.group);
+        const x2 = e2.type === "mcu-left"
+          ? packHwyL(yApprox, p2.y, w.group)
+          : packHwyCMcu(yApprox, p2.y, w.group);
+        const yB = packGutterH(bridgeGid, w, x1, x2);
+        return ptsToD([p1, { x: x1, y: p1.y }, { x: x1, y: yB }, { x: x2, y: yB }, { x: x2, y: p2.y }, p2]);
+      }
+
+      /* 3. MCU pin <-> Gutter-entering terminal (BB hole or LCD pin) */
+      if (isMcu1 || isMcu2) {
+        const mcuFirst = isMcu1;
+        const eM = mcuFirst ? e1 : e2;
+        const pM = mcuFirst ? p1 : p2;
+        const eG = mcuFirst ? e2 : e1;
+        const pG = mcuFirst ? p2 : p1;
+
+        const gEnd = resolveToGutter(eG, pG, eM, pM, w);
+        const yApprox = approxGutterY(gEnd.gid, w);
+        const xH = eM.type === "mcu-left"
+          ? packHwyL(pM.y, yApprox, w.group)
+          : packHwyCMcu(pM.y, yApprox, w.group);
+        const yG = packGutterH(gEnd.gid, w, xH, gEnd.x);
+
+        const poly = [pM, { x: xH, y: pM.y }, { x: xH, y: yG }, { x: gEnd.x, y: yG }, ...gEnd.prefix.slice().reverse()];
+        return ptsToD(mcuFirst ? poly : poly.reverse());
+      }
+
+      /* 4. Two Gutter-entering terminals (BB <-> BB, Module <-> BB) */
+      const g1 = resolveToGutter(e1, p1, e2, p2, w);
+      const g2 = resolveToGutter(e2, p2, e1, p1, w);
+
+      if (g1.gid === g2.gid) {
+        const yG = packGutterH(g1.gid, w, g1.x, g2.x);
+        return ptsToD([...g1.prefix, { x: g1.x, y: yG }, { x: g2.x, y: yG }, ...g2.prefix.slice().reverse()]);
+      }
+
+      /* Different gutters -> transition cleanly via nearer vertical highway (Highway C on left or Highway R on right) */
+      const distLeft = (g1.x - BX) + (g2.x - BX);
+      const distRight = (BX + BB_W - g1.x) + (BX + BB_W - g2.x);
+      const ya1 = approxGutterY(g1.gid, w);
+      const ya2 = approxGutterY(g2.gid, w);
+      const xH = (distLeft <= distRight)
+        ? packHwyC(ya1, ya2, w.group)
+        : packHwyR(ya1, ya2, w.group);
+      const y1 = packGutterH(g1.gid, w, g1.x, xH);
+      const y2 = packGutterH(g2.gid, w, xH, g2.x);
+
+      return ptsToD([
+        ...g1.prefix,
+        { x: g1.x, y: y1 },
+        { x: xH, y: y1 },
+        { x: xH, y: y2 },
+        { x: g2.x, y: y2 },
+        ...g2.prefix.slice().reverse()
+      ]);
+    }
+
+    return { route };
+  }
+
+  function renderStage() {
+    const svg = document.getElementById("wiring-svg");
+    svg.innerHTML = "";
+    const posMap = {};
+    const rootG = el("g", { id: "viewport-g" }, svg);
+
+    const visibleBoards = state.view === "all"
+      ? ["BB1", "BB2", "BB3"]
+      : [state.view === "stm1" ? "BB1" : (state.view === "stm2i" ? "BB2" : "BB3")];
+
+    const visibleMcus = state.view === "all"
+      ? ["STM1", "STM2I", "STM2O"]
+      : [state.view === "stm1" ? "STM1" : (state.view === "stm2i" ? "STM2I" : "STM2O")];
+
+    const bbOrigins = {};
+    const layouts = state.view === "all"
+      ? {
+          STM1:  { nx: 96, ny: 330,  bb: "BB1", bx: 528, by: 330,  ty: 180,  title: "BB1 — STM1 허브 (74HC595x4 · 도트16핀x3 · 부저x3)" },
+          STM2I: { nx: 96, ny: 1040, bb: "BB2", bx: 528, by: 1040, ty: 930,  title: "BB2 — STM2-I 입력 (HC-SR04 x6 · 330Ω x6 보호)" },
+          STM2O: { nx: 96, ny: 1730, bb: "BB3", bx: 528, by: 1730, ty: 1620, title: "BB3 — STM2-O 출력 (SG90 x6 · 중간단절 전원분리)" }
+        }
+      : {
+          STM1:  { nx: 96, ny: 330, bb: "BB1", bx: 528, by: 330, ty: 180, title: "BB1 — STM1 중앙 허브 (74HC595x4 · 330Ωx24 · 1088AS/BSx3)" },
+          STM2I: { nx: 96, ny: 210, bb: "BB2", bx: 528, by: 210, ty: 100, title: "BB2 — STM2-I 6ch 초음파 (830홀 중간단절 브레드보드)" },
+          STM2O: { nx: 96, ny: 210, bb: "BB3", bx: 528, by: 210, ty: 100, title: "BB3 — STM2-O 6ch 서보 파동 (830홀 중간단절 브레드보드)" }
+        };
+
+    visibleMcus.forEach((m) => {
+      const L = layouts[m];
+      bbOrigins[L.bb] = { x: L.bx, y: L.by };
+      renderNucleo(rootG, m, currentData.mcuSpecs[m], L.nx, L.ny, posMap);
+      renderBreadboard(rootG, L.bb, L.bx, L.by, L.title, posMap, { x: L.nx, y: L.ty });
+    });
+
+    /* Under-component halo layer for physical leads (resistor color bands stay uncovered!) */
+    const leadHaloG = el("g", { id: "lead-halo-layer" }, rootG);
+    renderComponents(rootG, currentData, bbOrigins, posMap, visibleBoards);
+
+    /* Dedicated Gutter Channel Orthogonal Router */
+    const router = createChannelRouter(currentData, bbOrigins, layouts);
+    const wireVisG = el("g", { id: "wires-vis-layer" }, rootG);
+    const wireHitG = el("g", { id: "wires-hit-layer" }, rootG);
+
+    currentData.wires.forEach((w) => {
+      if (state.catFilter !== "all" && w.cat !== state.catFilter) return;
+      const p1 = posMap[w.from];
+      const p2 = posMap[w.to];
+      if (!p1 || !p2) return;
+
+      const d = router.route(w, p1, p2);
+      if (w.isLead) {
+        el("path", {
+          d,
+          class: "lead-halo",
+          stroke: w.color,
+          "data-group": w.group,
+          "data-wid": w.id
+        }, leadHaloG);
+      } else {
+        el("path", {
+          d,
+          class: "wire-vis",
+          stroke: w.color,
+          "data-group": w.group,
+          "data-wid": w.id
+        }, wireVisG);
+      }
+      const hit = el("path", { d, class: "wire-hit", "data-group": w.group, "data-wid": w.id }, wireHitG);
+
+      hit.addEventListener("mouseenter", () => { state.hoverGroup = w.group; applyFocusVisuals(); });
+      hit.addEventListener("mouseleave", () => { state.hoverGroup = null; applyFocusVisuals(); });
+      hit.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        state.lockGroup = (state.lockGroup === w.group) ? null : w.group;
+        applyFocusVisuals();
+      });
+    });
+
+    /* Clickable pin terminals, IC legs, breadboard holes & focusable components */
+    rootG.querySelectorAll(".pin-hit").forEach((node) => {
+      const term = node.getAttribute("data-term");
+      const grp = node.getAttribute("data-group");
+      const termStrip = term ? holeStripId(term) : null;
+      const targetGrp = grp
+        || (term && currentData.wires.find((w) => w.from === term || w.to === term)?.group)
+        || (termStrip && currentData.wires.find((w) => holeStripId(w.from) === termStrip || holeStripId(w.to) === termStrip)?.group);
+      if (!targetGrp) return;
+      node.setAttribute("data-resolved-group", targetGrp);
+      node.addEventListener("mouseenter", () => { state.hoverGroup = targetGrp; applyFocusVisuals(); });
+      node.addEventListener("mouseleave", () => { state.hoverGroup = null; applyFocusVisuals(); });
+      node.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        state.lockGroup = (state.lockGroup === targetGrp) ? null : targetGrp;
+        applyFocusVisuals();
+      });
+    });
+
+    fitView();
+    applyFocusVisuals();
+  }
+
+  function fitView() {
+    const svg = document.getElementById("wiring-svg");
+    const rect = svg.getBoundingClientRect();
+    const contentW = 1690;
+    const contentH = state.view === "all" ? 2210 : (state.view === "stm1" ? 800 : 690);
+    const sx = (rect.width - 24) / contentW;
+    const sy = (rect.height - 24) / contentH;
+    state.zoom = Math.max(0.32, Math.min(1.15, Math.min(sx, sy)));
+    state.panX = Math.max(8, (rect.width - contentW * state.zoom) / 2);
+    state.panY = Math.max(10, (rect.height - contentH * state.zoom) / 2);
+    applyTransform();
+  }
+
+  function applyTransform() {
+    const g = document.getElementById("viewport-g");
+    if (g) g.setAttribute("transform", `translate(${state.panX.toFixed(1)},${state.panY.toFixed(1)}) scale(${state.zoom.toFixed(3)})`);
+  }
+
+  function applyFocusVisuals() {
+    const active = state.hoverGroup || state.lockGroup;
+    const canvas = document.getElementById("stage-canvas");
+    const lockBadge = document.getElementById("lock-badge");
+    lockBadge.textContent = state.lockGroup ? "고정됨 (Esc 해제)" : (state.hoverGroup ? "미리보기" : "대기");
+
+    canvas.classList.toggle("stage-dimmed", Boolean(active));
+
+    const activeStrips = new Set();
+    const activeTerms = new Set();
+    const visLayer = document.getElementById("wires-vis-layer");
+    document.querySelectorAll(".wire-vis").forEach((elW) => {
+      const hit = Boolean(active && elW.getAttribute("data-group") === active);
+      elW.classList.toggle("is-active", hit);
+      if (hit && visLayer) {
+        visLayer.appendChild(elW);
+      }
+    });
+    document.querySelectorAll(".lead-halo").forEach((elL) => {
+      elL.classList.toggle("is-active", Boolean(active && elL.getAttribute("data-group") === active));
+    });
+
+    if (active) {
+      currentData.wires.filter((w) => w.group === active).forEach((w) => {
+        activeTerms.add(w.from);
+        activeTerms.add(w.to);
+        const s1 = holeStripId(w.from);
+        const s2 = holeStripId(w.to);
+        if (s1) activeStrips.add(s1);
+        if (s2) activeStrips.add(s2);
+      });
+    }
+
+    document.querySelectorAll(".comp-focusable").forEach((cEl) => {
+      cEl.classList.toggle("is-active", Boolean(active && cEl.getAttribute("data-group") === active));
+    });
+
+    document.querySelectorAll(".pin-hit").forEach((pEl) => {
+      const term = pEl.getAttribute("data-term");
+      const tStrip = term ? holeStripId(term) : null;
+      const isAct = Boolean(active && (
+        pEl.getAttribute("data-group") === active ||
+        (term && activeTerms.has(term)) ||
+        (tStrip && activeStrips.has(tStrip))
+      ));
+      pEl.classList.toggle("is-active", isAct);
+    });
+
+    document.querySelectorAll(".strip-hi").forEach((stEl) => {
+      stEl.classList.toggle("is-active", activeStrips.has(stEl.getAttribute("data-strip")));
+    });
+
+    document.querySelectorAll(".net-item").forEach((li) => {
+      li.classList.toggle("focused", li.getAttribute("data-group") === active);
+    });
+
+    renderInspector(active, activeStrips);
+  }
+
+  function renderInspector(groupId, activeStrips) {
+    const body = document.getElementById("inspector-body");
+    if (!groupId) {
+      const counts = tallyJumpers(currentData.wires);
+      body.innerHTML = `
+        <div class="card">
+          <div class="card-title"><span>현재 모드 배선 요약</span><span class="mono">${currentData.wires.length}가닥</span></div>
+          <div class="kv-grid">
+            <span class="kv-k">서보 전원</span><span class="kv-v">${state.powerMode === "ext_5v" ? "외부 5V 2.5A+ (BB3 상단 분리)" : "3보드 CN10-8 U5V 비상 2개씩 분산"}</span>
+            <span class="kv-k">부저 회로</span><span class="kv-v">330Ω 직렬 저항 + 2핀 수동부저 직결</span>
+            <span class="kv-k">M-M 수-수</span><span class="kv-v mono">${counts["M-M"]}개</span>
+            <span class="kv-k">M-F 암-수</span><span class="kv-v mono">${counts["M-F"]}개 (도트 16핀x3 포함)</span>
+            <span class="kv-k">F-F 암-암</span><span class="kv-v mono">${counts["F-F"]}개</span>
+            <span class="kv-k">330Ω 저항</span><span class="kv-v mono">${counts["LEAD"]}개 (도트24 + 초음파6 + 부저3)</span>
+          </div>
+        </div>
+        <div class="safety-banner">
+          <strong>필수 전기 안전 규칙</strong><br>
+          1) 3개 보드 간 <strong>+5V / U5V 절대 직결 금지</strong> (GND만 공통 연결)<br>
+          2) <strong>중간 단절형 브레드보드</strong>의 <code>-</code>(파랑)만 중간 브리지 연결, BB3 <code>+</code>(빨강)는 비상분산 시 단절 유지<br>
+          3) <strong>STM2-I PA0(3.3V TC)</strong> 핀에 5V ECHO 절대 연결 금지
+        </div>
+        <div class="card">
+          <div class="card-title"><span>사용 방법</span></div>
+          <div style="font-size:12px;color:var(--fg-2)">
+            좌측 목록이나 중앙 브레드보드 위의 선·핀·저항을 <strong>호버</strong>하면 연결된 전체 경로와 브레드보드 내부 5핀 세로줄이 강조됩니다. <strong>클릭</strong>하면 포커스가 고정되어 실제 점퍼선을 꽂으면서 확인할 수 있습니다.
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const matched = currentData.wires.filter((w) => w.group === groupId);
+    const cat = matched[0] ? CAT_META[matched[0].cat] : CAT_META.all;
+    const fw = matched.map((w) => w.fwMacro).filter(Boolean).join(", ") || "전원 / 공용 버스";
+    const stripTxt = activeStrips.size > 0 ? Array.from(activeStrips).join(", ") : "직결 (브레드보드 미경유)";
+
+    const hopsHtml = matched.map((w) => {
+      const tA = currentData.terminals[w.from];
+      const tB = currentData.terminals[w.to];
+      const pillCls = w.jumper === "M-M" ? "pill-mm" : (w.jumper === "M-F" ? "pill-mf" : (w.jumper === "F-F" ? "pill-ff" : "pill-lead"));
+      return `
+        <div class="hop-row">
+          <div class="hop-top">
+            <span class="mono" style="font-weight:600">${w.id}</span>
+            <span class="pill ${pillCls}">${jumperLabel(w.jumper)}</span>
+          </div>
+          <div class="mono" style="font-size:12px">
+            ${tA.label} [${tA.gender === "M" ? "수" : "암"}] → ${tB.label} [${tB.gender === "M" ? "수" : "암"}]
+          </div>
+          <div style="color:var(--fg-2)">${w.note}</div>
+        </div>
+      `;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-title">
+          <span style="color:${cat.color}">${groupId}</span>
+          <span class="pill">${cat.label}</span>
+        </div>
+        <div class="kv-grid">
+          <span class="kv-k">펌웨어 매크로</span><span class="kv-v mono">${fw}</span>
+          <span class="kv-k">연결 구간</span><span class="kv-v mono">${matched.length}개 세그먼트</span>
+          <span class="kv-k">도통 스트립</span><span class="kv-v mono">${stripTxt}</span>
+        </div>
+      </div>
+      <div class="hop-list">${hopsHtml}</div>
+    `;
+  }
+
+  function tallyJumpers(wires) {
+    const c = { "M-M": 0, "M-F": 0, "F-F": 0, "LEAD": 0 };
+    wires.forEach((w) => { c[w.jumper] = (c[w.jumper] || 0) + 1; });
+    return c;
+  }
+
+  function renderNetList() {
+    const listEl = document.getElementById("net-list");
+    const groupsMap = new Map();
+    const isSingleBoard = (state.view === "stm1" || state.view === "stm2i" || state.view === "stm2o");
+    currentData.wires.forEach((w) => {
+      if (state.catFilter !== "all" && w.cat !== state.catFilter) return;
+      if (isSingleBoard && w.boardScope !== state.view && w.boardScope !== "all") return;
+      if (!groupsMap.has(w.group)) groupsMap.set(w.group, []);
+      groupsMap.get(w.group).push(w);
+    });
+
+    const q = state.search.trim().toLowerCase();
+    const entries = Array.from(groupsMap.entries()).filter(([gid, arr]) => {
+      if (!q) return true;
+      return gid.toLowerCase().includes(q) ||
+        arr.some((w) => w.from.toLowerCase().includes(q) || w.to.toLowerCase().includes(q) ||
+          w.jumper.toLowerCase().includes(q) || w.note.toLowerCase().includes(q) || w.fwMacro.toLowerCase().includes(q));
+    });
+
+    document.getElementById("net-count").textContent = `${entries.length}개`;
+    listEl.innerHTML = "";
+    entries.forEach(([gid, arr]) => {
+      const primary = arr.find((w) => !w.isLead) || arr[0];
+      const hasRes = arr.some((w) => w.isLead) && arr.some((w) => !w.isLead);
+      const badgeTxt = hasRes ? `${primary.jumper}+R` : primary.jumper;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "net-item";
+      btn.setAttribute("data-group", gid);
+      btn.innerHTML = `
+        <span class="net-item-left">
+          <span class="net-swatch" style="background:${primary.color}"></span>
+          <span class="net-name mono">${gid}</span>
+        </span>
+        <span class="net-badge">${badgeTxt}</span>
+      `;
+      btn.addEventListener("mouseenter", () => { state.hoverGroup = gid; applyFocusVisuals(); });
+      btn.addEventListener("mouseleave", () => { state.hoverGroup = null; applyFocusVisuals(); });
+      btn.addEventListener("click", () => {
+        state.lockGroup = (state.lockGroup === gid) ? null : gid;
+        applyFocusVisuals();
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  function renderBomView() {
+    const bom = document.getElementById("bom-view");
+    const c = tallyJumpers(currentData.wires);
+    const doneCnt = currentData.wires.filter((w) => checklistState[w.id]).length;
+
+    const rowsHtml = currentData.wires.map((w) => {
+      const tA = currentData.terminals[w.from];
+      const tB = currentData.terminals[w.to];
+      const checked = !!checklistState[w.id];
+      return `
+        <tr class="${checked ? "chk-done" : ""}">
+          <td><input type="checkbox" data-chk="${w.id}" ${checked ? "checked" : ""} aria-label="${w.id} 완료"></td>
+          <td class="mono">${w.id}</td>
+          <td class="mono">${w.group}</td>
+          <td class="mono">${tA.label} [${tA.gender === "M" ? "수" : "암"}]</td>
+          <td class="mono">${tB.label} [${tB.gender === "M" ? "수" : "암"}]</td>
+          <td><span class="pill">${w.jumper}</span></td>
+          <td>${w.note}</td>
+        </tr>
+      `;
+    }).join("");
+
+    bom.innerHTML = `
+      <div class="bom-stats">
+        <div class="stat-box"><div class="stat-num">${c["M-M"]}</div><div class="stat-lbl">M-M (수-수 점퍼선)</div></div>
+        <div class="stat-box"><div class="stat-num">${c["M-F"]}</div><div class="stat-lbl">M-F (암-수 점퍼선 · 도트 48핀 전수 포함)</div></div>
+        <div class="stat-box"><div class="stat-num">${c["F-F"]}</div><div class="stat-lbl">F-F (암-암 점퍼선)</div></div>
+        <div class="stat-box"><div class="stat-num">${doneCnt} / ${currentData.wires.length}</div><div class="stat-lbl">배선 조립 체크 진행률</div></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>필수 부품 BOM (330Ω 단일 저항 · 무트랜지스터/무다이오드/무커패시터 / ${state.powerMode === "ext_5v" ? "외부 5V" : "U5V 분산"})</span></div>
+        <div style="font-size:12px;color:var(--fg-2)" class="mono">
+          • 830홀 중간단절 브레드보드 x3 (BB1/BB2/BB3) | NUCLEO-F411RE x3 | 16x2 I2C LCD x3 | 택트 버튼 x12<br>
+          • 330 Ω 저항 (주-주-갈-금 단일 규격): 총 33개 (도트 열 전류제한 24 + 초음파 ECHO 직렬보호 6 + 수동부저 직렬제한 3)<br>
+          • 74HC595 x4 | 16핀 8x8 도트매트릭스(1088AS/BS) x3 | 2핀 수동부저 x3 | HC-SR04 x6 | SG90 서보 x6
+        </div>
+      </div>
+      <table class="bom-table">
+        <thead>
+          <tr><th>완료</th><th>ID</th><th>신호 그룹</th><th>출발 단자 (암/수)</th><th>도착 단자 (암/수)</th><th>규격</th><th>설명</th></tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+
+    bom.querySelectorAll("input[data-chk]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        checklistState[inp.getAttribute("data-chk")] = inp.checked;
+        try { localStorage.setItem("stm32_wiring_chk_v1", JSON.stringify(checklistState)); } catch (e) {}
+        renderBomView();
+      });
+    });
+  }
+
+  function rebuildAll() {
+    currentData = buildWiringNetlist(state.powerMode);
+    window.__NETLIST_DUMP__ = currentData;
+    renderNetList();
+
+    const isBom = state.view === "bom";
+    document.getElementById("stage-toolbar").style.display = isBom ? "none" : "flex";
+    document.getElementById("stage-canvas").style.display = isBom ? "none" : "block";
+    document.getElementById("bom-view").classList.toggle("visible", isBom);
+
+    if (isBom) {
+      renderBomView();
+      renderInspector(null, new Set());
+    } else {
+      renderStage();
+    }
+  }
+
+  /* Init category chips */
+  const chipsEl = document.getElementById("cat-chips");
+  Object.entries(CAT_META).forEach(([k, v]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "cat-chip" + (k === "all" ? " active" : "");
+    b.textContent = v.label;
+    b.addEventListener("click", () => {
+      state.catFilter = k;
+      chipsEl.querySelectorAll("button").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      rebuildAll();
+    });
+    chipsEl.appendChild(b);
+  });
+
+  /* View tabs */
+  document.querySelectorAll("#view-tabs button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.view = btn.getAttribute("data-view");
+      document.querySelectorAll("#view-tabs button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      rebuildAll();
+    });
+  });
+
+  /* Power mode toggles */
+  document.getElementById("btn-pwr-ext").addEventListener("click", () => {
+    state.powerMode = "ext_5v";
+    document.getElementById("btn-pwr-ext").classList.add("active");
+    document.getElementById("btn-pwr-ext").setAttribute("aria-pressed", "true");
+    document.getElementById("btn-pwr-u5v").classList.remove("active");
+    document.getElementById("btn-pwr-u5v").setAttribute("aria-pressed", "false");
+    rebuildAll();
+  });
+  document.getElementById("btn-pwr-u5v").addEventListener("click", () => {
+    state.powerMode = "u5v_split";
+    document.getElementById("btn-pwr-u5v").classList.add("active");
+    document.getElementById("btn-pwr-u5v").setAttribute("aria-pressed", "true");
+    document.getElementById("btn-pwr-ext").classList.remove("active");
+    document.getElementById("btn-pwr-ext").setAttribute("aria-pressed", "false");
+    rebuildAll();
+  });
+
+  /* Search & Zoom/Pan */
+  document.getElementById("net-search").addEventListener("input", (e) => {
+    state.search = e.target.value;
+    renderNetList();
+  });
+  document.getElementById("btn-zoom-in").addEventListener("click", () => { state.zoom = Math.min(2.4, state.zoom * 1.18); applyTransform(); });
+  document.getElementById("btn-zoom-out").addEventListener("click", () => { state.zoom = Math.max(0.3, state.zoom / 1.18); applyTransform(); });
+  document.getElementById("btn-zoom-fit").addEventListener("click", fitView);
+  document.getElementById("btn-clear-focus").addEventListener("click", () => { state.lockGroup = null; state.hoverGroup = null; applyFocusVisuals(); });
+
+  const canvasEl = document.getElementById("stage-canvas");
+  let dragging = false, dragX = 0, dragY = 0;
+  canvasEl.addEventListener("mousedown", (e) => { dragging = true; dragX = e.clientX; dragY = e.clientY; });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    state.panX += (e.clientX - dragX);
+    state.panY += (e.clientY - dragY);
+    dragX = e.clientX;
+    dragY = e.clientY;
+    applyTransform();
+  });
+  window.addEventListener("mouseup", () => { dragging = false; });
+  canvasEl.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.91;
+    state.zoom = Math.max(0.3, Math.min(2.6, state.zoom * factor));
+    applyTransform();
+  }, { passive: false });
+  canvasEl.addEventListener("click", () => {
+    if (state.lockGroup) { state.lockGroup = null; applyFocusVisuals(); }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { state.lockGroup = null; state.hoverGroup = null; applyFocusVisuals(); }
+  });
+  window.addEventListener("resize", () => { if (state.view !== "bom") fitView(); });
+
+  rebuildAll();
+})();
+</script>
+</body>
+</html>

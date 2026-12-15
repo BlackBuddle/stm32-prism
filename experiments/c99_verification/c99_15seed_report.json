@@ -1,0 +1,24 @@
+{
+  "legacy_golden_parity": {
+    "pass": true,
+    "max_servo_diff_us": 0.000146,
+    "bins_exact_match": true
+  },
+  "c99_c3guard_15seed": {
+    "pass": true,
+    "n_seeds": 15,
+    "baseline_composite_err_mean": 295.744176,
+    "c99_composite_err_mean": 58.392313,
+    "composite_err_reduction_pct": 80.26,
+    "baseline_false_triggers_per_min_mean": 1840.0,
+    "c99_false_triggers_per_min_mean": 433.333333,
+    "c99_note_chatter_flips_per_s_mean": 0.0,
+    "c99_usb_port_peak_ma_max": 336.000112,
+    "claims": {
+      "C1_composite_err": true,
+      "C2_ghost_reduction": true,
+      "C3_zero_pitch_chatter": true,
+      "C4_usb_port_under_500ma": true
+    }
+  }
+}
