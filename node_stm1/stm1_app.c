@@ -46,46 +46,21 @@ static uint32_t          s_last_log_ms = 0U;
 static uint32_t          s_jingle_start_ms = 0U;
 static bool              s_jingle_active = false;
 
-/* 24x8 Dot-Matrix framebuffer scanned at 1 kHz inside TIM2 ISR via direct CMSIS SPI2 */
+#ifndef DOT_FLIP_VERTICAL
+#define DOT_FLIP_VERTICAL 1U
+#endif
+
+/* 24x8 Dot-Matrix framebuffer scanned at 3 kHz (125.1 Hz full 3-panel, max 8 LEDs/tick) via TIM5 + SPI2 */
 static volatile uint8_t  s_dot_cols[DOT_NUM_COLS];
 static volatile uint8_t  s_dot_scan_row = 0U;
+static volatile uint8_t  s_dot_scan_panel = 0U;
 static volatile bool     s_dot_all_on = false;
-static volatile uint8_t  s_dot_all_on_panel = 0U;
 
 /* ============================================================================
  * 1. Direct CMSIS SPI2 (PB13 SCK, PB15 MOSI, PB12 STCP) -> 74HC595 x 4
  *    Zero dependency on stm32f4xx_hal_spi.c; 4-byte shift = ~5.1 us @ 6.25 MHz.
+ *    Dedicated TIM5 3003 Hz ISR scans 1 panel x 1 row/slot (125.1 Hz, <= 8 LEDs).
  * ============================================================================ */
-static void dot_spi2_init(void)
-{
-    GPIO_InitTypeDef gpio = {0};
-
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-    __HAL_RCC_SPI2_CLK_ENABLE();
-
-    /* PB13 (SCK -> SHCP), PB15 (MOSI -> DS) */
-    gpio.Pin       = DOT_SCK_PIN | DOT_MOSI_PIN;
-    gpio.Mode      = GPIO_MODE_AF_PP;
-    gpio.Pull      = GPIO_NOPULL;
-    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
-    gpio.Alternate = DOT_SPI_AF;
-    HAL_GPIO_Init(GPIOB, &gpio);
-
-    /* PB12 (STCP Latch) */
-    HAL_GPIO_WritePin(DOT_LATCH_PORT, DOT_LATCH_PIN, GPIO_PIN_RESET);
-    gpio.Pin   = DOT_LATCH_PIN;
-    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
-    gpio.Pull  = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-    HAL_GPIO_Init(DOT_LATCH_PORT, &gpio);
-
-    /* SPI2 Master, APB1=50 MHz / 8 = 6.25 MHz (BR=010), 8-bit MSB first, SSM=1, SSI=1 */
-    SPI2->CR1 = 0U;
-    SPI2->CR2 = 0U;
-    SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_BR_1 | SPI_CR1_SSM | SPI_CR1_SSI;
-    SPI2->CR1 |= SPI_CR1_SPE;
-}
-
 static void dot_spi2_shift4_isr(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3)
 {
     const uint8_t bytes[4] = { b0, b1, b2, b3 };
@@ -99,34 +74,88 @@ static void dot_spi2_shift4_isr(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3)
     while ((SPI2->SR & SPI_SR_BSY) != 0U) {
     }
 
-    /* Latch 74HC595 STCP rising edge */
+    for (i = 0U; i < 16U; ++i) {
+        __NOP();
+    }
+    /* Latch 74HC595 STCP rising edge with breadboard setup/pulse margin */
     DOT_LATCH_PORT->BSRR = DOT_LATCH_PIN;
-    __NOP();
-    __NOP();
+    for (i = 0U; i < 16U; ++i) {
+        __NOP();
+    }
     DOT_LATCH_PORT->BSRR = (uint32_t)DOT_LATCH_PIN << 16U;
 }
 
-void stm1_on_1ms_tick(uint32_t tick_ms)
+static void dot_spi2_init(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+    const uint8_t row_blank = (DOT_ROW_ACTIVE_HIGH == 0U) ? 0xFFU : 0x00U;
+    const uint8_t col_blank = (DOT_COL_ACTIVE_LOW == 1U) ? 0xFFU : 0x00U;
+
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_SPI2_CLK_ENABLE();
+
+    /* PB13 (SCK -> SHCP), PB15 (MOSI -> DS) */
+    gpio.Pin       = DOT_SCK_PIN | DOT_MOSI_PIN;
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_NOPULL;
+    gpio.Speed     = GPIO_SPEED_FREQ_MEDIUM;
+    gpio.Alternate = DOT_SPI_AF;
+    HAL_GPIO_Init(GPIOB, &gpio);
+
+    /* PB12 (STCP Latch) */
+    HAL_GPIO_WritePin(DOT_LATCH_PORT, DOT_LATCH_PIN, GPIO_PIN_RESET);
+    gpio.Pin   = DOT_LATCH_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_MEDIUM;
+    HAL_GPIO_Init(DOT_LATCH_PORT, &gpio);
+
+    /* SPI2 Master, APB1=50 MHz / 32 = 1.5625 MHz (BR=100), 8-bit MSB first, SSM=1, SSI=1 */
+    SPI2->CR1 = 0U;
+    SPI2->CR2 = 0U;
+    SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_BR_2 | SPI_CR1_SSM | SPI_CR1_SSI;
+    SPI2->CR1 |= SPI_CR1_SPE;
+
+    /* Shift initial all-OFF blank frame before starting TIM5 scan ISR */
+    dot_spi2_shift4_isr(row_blank, col_blank, col_blank, col_blank);
+
+    __HAL_RCC_TIM5_CLK_ENABLE();
+    TIM5->CR1  = 0U;
+    TIM5->PSC  = DOT_SCAN_TIM_PSC;
+    TIM5->ARR  = DOT_SCAN_TIM_ARR;
+    TIM5->CNT  = 0U;
+    TIM5->EGR  = TIM_EGR_UG;
+    TIM5->SR   = 0U;
+    TIM5->DIER = TIM_DIER_UIE;
+    HAL_NVIC_SetPriority(TIM5_IRQn, 2U, 1U);
+    HAL_NVIC_EnableIRQ(TIM5_IRQn);
+    TIM5->CR1  = TIM_CR1_ARPE | TIM_CR1_CEN;
+}
+
+static void dot_scan_step_isr(void)
 {
     uint8_t row = s_dot_scan_row;
+    uint8_t panel = s_dot_scan_panel;
     uint8_t row_mask = (uint8_t)(1U << row);
+#if (DOT_FLIP_VERTICAL == 1U)
+    uint8_t src_mask = (uint8_t)(1U << (7U - row));
+#else
+    uint8_t src_mask = row_mask;
+#endif
     uint8_t col_bytes[3] = { 0U, 0U, 0U };
-    uint8_t c;
-
-    (void)tick_ms;
 
     if (s_dot_all_on) {
-        /* 1-panel-at-a-time time-multiplexed All-ON (max 8 LEDs/row -> 74HC595 safe, 41.7 Hz) */
-        col_bytes[s_dot_all_on_panel] = 0xFFU;
-        if (row == 7U) {
-            s_dot_all_on_panel = (uint8_t)((s_dot_all_on_panel + 1U) % 3U);
-        }
+        col_bytes[panel] = 0xFFU;
     } else {
-        for (c = 0U; c < DOT_NUM_COLS; ++c) {
-            if ((s_dot_cols[c] & row_mask) != 0U) {
-                col_bytes[c >> 3U] |= (uint8_t)(1U << (c & 7U));
+        uint8_t base = (uint8_t)(panel << 3U);
+        uint8_t bit;
+        uint8_t mask = 0U;
+        for (bit = 0U; bit < 8U; ++bit) {
+            if ((s_dot_cols[base + bit] & src_mask) != 0U) {
+                mask |= (uint8_t)(1U << bit);
             }
         }
+        col_bytes[panel] = mask;
     }
 
 #if (DOT_ROW_ACTIVE_HIGH == 0U)
@@ -138,9 +167,30 @@ void stm1_on_1ms_tick(uint32_t tick_ms)
     col_bytes[2] = (uint8_t)(~col_bytes[2]);
 #endif
 
-    /* Daisy-chain shift order: furthest chip (row driver) first, then panels 2, 1, 0 */
+    /* Daisy-chain shift order: furthest chip (U4 row) first, then U3(MAT3), U2(MAT2), U1(MAT1) */
     dot_spi2_shift4_isr(row_mask, col_bytes[2], col_bytes[1], col_bytes[0]);
-    s_dot_scan_row = (uint8_t)((row + 1U) & 0x07U);
+
+    panel++;
+    if (panel >= 3U) {
+        panel = 0U;
+        row = (uint8_t)((row + 1U) & 0x07U);
+    }
+    s_dot_scan_panel = panel;
+    s_dot_scan_row = row;
+}
+
+void TIM5_IRQHandler(void);
+void TIM5_IRQHandler(void)
+{
+    if ((TIM5->SR & TIM_SR_UIF) != 0U) {
+        TIM5->SR = ~TIM_SR_UIF;
+        dot_scan_step_isr();
+    }
+}
+
+void stm1_on_1ms_tick(uint32_t tick_ms)
+{
+    (void)tick_ms;
 }
 
 /* ============================================================================
@@ -479,9 +529,11 @@ static void run_hw_diag(uint32_t now_ms,
 
     if (evt_up == UI_BTN_EVT_SHORT) {
         s_diag_sub = (uint8_t)((s_diag_sub + 1U) % 6U);
+        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
     }
     if (evt_down == UI_BTN_EVT_SHORT) {
         s_diag_sub = (uint8_t)((s_diag_sub + 5U) % 6U);
+        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
     }
     if (evt_mode == UI_BTN_EVT_SHORT) {
         if (s_diag_sub == 5U) {
@@ -496,12 +548,14 @@ static void run_hw_diag(uint32_t now_ms,
     }
 
     if (s_diag_sub < 3U) {
-        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
         if (!s_diag_mute) {
             hz[s_diag_sub] = diag_tone_hz(kDiagNotes[s_diag_sub]);
         }
-        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
+            s_last_diag_step_ms = now_ms;
+            theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        }
         if (s_diag_mute) {
             detail = (s_diag_sub == 0U) ? "BUZ1 MUTE +DOT  "
                      : ((s_diag_sub == 1U) ? "BUZ2 MUTE +DOT  " : "BUZ3 MUTE +DOT  ");
@@ -513,20 +567,24 @@ static void run_hw_diag(uint32_t now_ms,
                      : ((s_diag_sub == 1U) ? "BUZ2 330Hz+DOT  " : "BUZ3 392Hz+DOT  ");
         }
     } else if (s_diag_sub == 3U) {
-        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
         if (!s_diag_mute) {
             hz[0] = diag_tone_hz(kDiagNotes[0]);
             hz[1] = diag_tone_hz(kDiagNotes[1]);
             hz[2] = diag_tone_hz(kDiagNotes[2]);
         }
-        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
+            s_last_diag_step_ms = now_ms;
+            theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        }
         detail = s_diag_mute ? "3-CHORD MUTE+DOT"
                              : (s_diag_oct2x ? "3-CHORD 2X+DOT  " : "3-CHORD+DOT     ");
     } else if (s_diag_sub == 4U) {
-        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
-        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
+            s_last_diag_step_ms = now_ms;
+            theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        }
         detail = "DOT-ONLY (MUTE) ";
     } else {
         if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
@@ -538,8 +596,8 @@ static void run_hw_diag(uint32_t now_ms,
             for (i = 0U; i < CORE_N_CH; ++i) {
                 sim_mm[i] = CORE_EMPTY_MM;
             }
-            sim_mm[1] = 200.0f + 60.0f * sinf(phase);
-            sim_mm[4] = 240.0f - 60.0f * sinf(phase);
+            sim_mm[1] = 185.0f + 105.0f * sinf(phase);
+            sim_mm[4] = 185.0f - 105.0f * sinf(phase * 1.25f);
 
             theremin_core_step(&s_core, sim_mm, true, &s_out);
             theremin_render_dot24x8(&s_out, LINK_STATE_BOUND_RUN, now_ms, false, dot_buf);
@@ -685,8 +743,8 @@ void stm1_app_run(void)
             for (i = 0U; i < CORE_N_CH; ++i) {
                 input_mm[i] = CORE_EMPTY_MM;
             }
-            input_mm[1] = 200.0f + 60.0f * sinf(phase);
-            input_mm[4] = 240.0f - 60.0f * sinf(phase);
+            input_mm[1] = 185.0f + 105.0f * sinf(phase);
+            input_mm[4] = 185.0f - 105.0f * sinf(phase * 1.25f);
         } else {
             for (i = 0U; i < CORE_N_CH; ++i) {
                 input_mm[i] = s_have_sensor_frame ? s_latest_raw_mm[i] : CORE_EMPTY_MM;

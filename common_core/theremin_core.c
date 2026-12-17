@@ -555,17 +555,37 @@ void theremin_render_dot24x8(const theremin_out_t *out,
         return;
     }
 
-    /* BOUND_RUN: Interpolate 6 wave channels across 24 columns (4 cols per zone) */
+    /* BOUND_RUN: Smoothstep-interpolated 24-col ocean wave (clean row-0 valleys, dynamic S-curve crests to row 7) */
     for (col = 0U; col < 24U; ++col) {
         float pos = ((float)col * 5.0f) / 23.0f;
         uint32_t idx0 = (uint32_t)pos;
         uint32_t idx1 = (idx0 < 5U) ? (idx0 + 1U) : 5U;
         float frac = pos - (float)idx0;
-        float h = out->eta[idx0] * (1.0f - frac) + out->eta[idx1] * frac;
-        int32_t rows = (int32_t)rintf(h * 7.0f);
+        float sfrac = frac * frac * (3.0f - 2.0f * frac);
+        float h = out->eta[idx0] * (1.0f - sfrac) + out->eta[idx1] * sfrac;
+        float t = (h - 0.07f) / 0.50f;
+        float shaped;
+        int32_t rows;
         uint8_t mask = 0U;
         int32_t r;
 
+        if (t < 0.0f) {
+            t = 0.0f;
+        } else if (t > 1.0f) {
+            t = 1.0f;
+        }
+        shaped = t * t * (3.0f - 2.0f * t);
+        if (t > 0.06f) {
+            float t_rad = (float)(tick_ms % 6283U) * 0.009f;
+            float ripple = 0.09f * sinf((float)col * 0.52f - t_rad) * t;
+            shaped += ripple;
+        }
+        if (shaped < 0.0f) {
+            shaped = 0.0f;
+        } else if (shaped > 1.0f) {
+            shaped = 1.0f;
+        }
+        rows = (int32_t)rintf(shaped * 7.0f);
         if (rows < 0) {
             rows = 0;
         } else if (rows > 7) {
@@ -575,13 +595,5 @@ void theremin_render_dot24x8(const theremin_out_t *out,
             mask |= (uint8_t)(1U << (uint32_t)r);
         }
         out_cols[col] = mask;
-    }
-
-    /* Overlay active hand cursor pip on top row (bit 7) */
-    for (col = 0U; col < out->active_hands && col < 2U; ++col) {
-        int32_t cx = (int32_t)rintf((out->hand[col].x_pos * 23.0f) / 5.0f);
-        if (cx >= 0 && cx < 24) {
-            out_cols[cx] |= 0x80U;
-        }
     }
 }

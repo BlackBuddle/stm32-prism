@@ -27,6 +27,8 @@ typedef enum {
 #define SYS_HCLK_HZ                 100000000UL
 #define SYS_TIM2_PSC                99U     /* 100 MHz / 100 = 1 MHz */
 #define SYS_TIM2_ARR                999U    /* 1 MHz / 1000  = 1 kHz (1 ms tick) */
+#define DOT_SCAN_TIM_PSC            99U     /* 100 MHz / 100 = 1 MHz */
+#define DOT_SCAN_TIM_ARR            332U    /* 1 MHz / 333 = 3003 Hz -> 125.1 Hz (24 slots) */
 
 #define US_NUM_CHANNELS             6U
 #define SERVO_NUM_CHANNELS          6U
@@ -64,7 +66,7 @@ typedef enum {
 #define BUZZER_FREQ_MIN_HZ          65U
 #define BUZZER_FREQ_MAX_HZ          4000U
 
-/* 74HC595 x 4 Dot-Matrix polarity switches (flip 0/1 to match CA vs CC + ULN2803) */
+/* 74HC595 x 4 Dot-Matrix polarity switches (1588BS Row-Anode / Col-Cathode: 1U/1U) */
 #define DOT_ROW_ACTIVE_HIGH         1U
 #define DOT_COL_ACTIVE_LOW          1U
 
