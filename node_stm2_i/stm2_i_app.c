@@ -26,7 +26,7 @@ static uint8_t         s_tdm_slot = 0U;
 static uint32_t        s_last_slot_ms = 0U;
 static uint32_t        s_scan_frames = 0U;
 static uint32_t        s_scan_hz_ms = 0U;
-static uint8_t         s_scan_hz = 55U;
+static uint8_t         s_scan_hz = 47U;
 
 static link_peer_fsm_t s_peer_hub;
 static pkt_ctrl_tx_t   s_ctrl_tx;
@@ -44,13 +44,13 @@ static bool            s_diag_mode = false;
 static uint8_t         s_diag_ch_view = 0U;   /* 0=ALL 6ch, 1..6=CH1..CH6 */
 static uint8_t         s_diag_last_ch = 1U;
 static uint32_t        s_last_diag_log_ms = 0U;
+static volatile uint8_t s_ch_edge_mask = 0U;
+static hal_cmd_line_t  s_cmd_line;
+static bool            s_force_stat = false;
+static uint32_t        s_last_stat_ms = 0U;
 
-/* Anti-aliasing 3-slot TDM pairs: maximally separated (24-30 cm apart) */
-static const uint8_t kTdmPairs[3][2] = {
-    { 0U, 3U },
-    { 1U, 4U },
-    { 2U, 5U }
-};
+/* Far-pair 2-TX 3-slot TDM ({0,3}, {1,4}, {2,5} across 24.3-24.8 cm): 21 ms full 6-ch cycle (~47.6 Hz) */
+static const uint8_t kTdmPairs[US_TDM_SLOTS][2] = { { 0U, 3U }, { 1U, 4U }, { 2U, 5U } };
 
 static const uint16_t kTrigPins[US_NUM_CHANNELS] = {
     US_TRIG_0_PIN, US_TRIG_1_PIN, US_TRIG_2_PIN,
@@ -184,6 +184,7 @@ void stm2_i_on_ic_capture(TIM_HandleTypeDef *htim)
     uint16_t cap = (uint16_t)HAL_TIM_ReadCapturedValue(htim, ch_id);
 
     if (s_ch[idx].waiting_fall == 0U) {
+        s_ch_edge_mask |= (uint8_t)(1U << idx);
         s_ch[idx].rise_us = cap;
         s_ch[idx].waiting_fall = 1U;
         __HAL_TIM_SET_CAPTUREPOLARITY(htim, ch_id, TIM_INPUTCHANNELPOLARITY_FALLING);
@@ -209,7 +210,7 @@ static bool any_channel_busy(uint32_t now_ms)
     for (i = 0U; i < US_NUM_CHANNELS; ++i) {
         if (s_ch[i].done == 0U) {
             if ((uint32_t)(now_ms - s_ch[i].trig_ms) >= US_ECHO_TIMEOUT_MS) {
-                /* Hard 24 ms timeout -> EMPTY_MM and re-arm rising edge */
+                /* Hard echo timeout -> EMPTY_MM and re-arm rising edge */
                 s_ch[i].waiting_fall = 0U;
                 s_ch[i].done = 1U;
                 s_ch[i].dist_mm = PKT_SENSOR_EMPTY_MM;
@@ -225,21 +226,22 @@ static bool any_channel_busy(uint32_t now_ms)
 
 static void fire_tdm_slot(uint8_t slot, uint32_t now_ms)
 {
-    uint8_t a = kTdmPairs[slot][0];
-    uint8_t b = kTdmPairs[slot][1];
-    uint16_t mask = (uint16_t)(kTrigPins[a] | kTrigPins[b]);
+    uint8_t s = (uint8_t)(slot % US_TDM_SLOTS);
+    uint8_t ch_a = kTdmPairs[s][0];
+    uint8_t ch_b = kTdmPairs[s][1];
+    uint16_t mask = (uint16_t)(kTrigPins[ch_a] | kTrigPins[ch_b]);
 
-    s_ch[a].waiting_fall = 0U;
-    s_ch[a].done = 0U;
-    s_ch[a].trig_ms = now_ms;
-    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(a), channel_tim_ch(a), TIM_INPUTCHANNELPOLARITY_RISING);
+    s_ch[ch_a].waiting_fall = 0U;
+    s_ch[ch_a].done = 0U;
+    s_ch[ch_a].trig_ms = now_ms;
+    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(ch_a), channel_tim_ch(ch_a), TIM_INPUTCHANNELPOLARITY_RISING);
 
-    s_ch[b].waiting_fall = 0U;
-    s_ch[b].done = 0U;
-    s_ch[b].trig_ms = now_ms;
-    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(b), channel_tim_ch(b), TIM_INPUTCHANNELPOLARITY_RISING);
+    s_ch[ch_b].waiting_fall = 0U;
+    s_ch[ch_b].done = 0U;
+    s_ch[ch_b].trig_ms = now_ms;
+    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(ch_b), channel_tim_ch(ch_b), TIM_INPUTCHANNELPOLARITY_RISING);
 
-    /* Simultaneous 10 us DWT trigger pulse on maximally separated pair */
+    /* Far-pair 2-TX 10 us DWT trigger pulse (24.3-24.8 cm separation) */
     US_TRIG_PORT->BSRR = mask;
     hal_delay_us_dwt(US_TRIG_PULSE_US);
     US_TRIG_PORT->BSRR = ((uint32_t)mask << 16U);
@@ -335,19 +337,47 @@ static void diag_exit(void)
     hal_log_printf("$DIAG,STM2-I,enter=0\r\n");
 }
 
+static void sanitize_lcd16(const char src[16], char dst[17])
+{
+    uint8_t i;
+    for (i = 0U; i < 16U; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 32U || c > 126U || c == (unsigned char)',') {
+            dst[i] = ' ';
+        } else {
+            dst[i] = (char)c;
+        }
+    }
+    dst[16] = '\0';
+}
+
 void stm2_i_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
-    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
-    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
-    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
-    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
+    ui_btn_event_t evt_mode;
+    ui_btn_event_t evt_up;
+    ui_btn_event_t evt_down;
+    ui_btn_event_t evt_ready;
+    uint8_t rx_cmd;
     pkt_frame_t f;
     pkt_frame_t retry_f;
     uint16_t dist_snapshot[US_NUM_CHANNELS];
     uint8_t i;
     char r0[17];
     char r1[17];
+
+    while (hal_log_pop_rx_byte(&rx_cmd)) {
+        char line[32];
+        bool was_line_byte = false;
+        if (hal_cmd_feed_byte(&s_cmd_line, rx_cmd, line, &was_line_byte)) {
+            (void)hal_cmd_handle_common(line, "STM2-I", now_ms, &s_force_stat);
+        }
+    }
+
+    evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    evt_up    = hal_btn_pop(BTN_IDX_UP);
+    evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    evt_ready = hal_btn_pop(BTN_IDX_READY);
 
     /* 1. Poll Hub UART1 DMA RX */
     while (hal_uart_link_poll_frame(&g_link_hub, &f)) {
@@ -443,15 +473,17 @@ void stm2_i_app_run(void)
         }
     }
 
-    /* 4. 18 ms Anti-Aliasing 3-Slot TDM Scheduler + Echo-Busy Interlock */
+    /* 4. 7 ms Far-Pair 2-TX 3-Slot TDM Scheduler (21 ms full sweep) + Echo-Busy Interlock */
     {
         uint32_t elapsed = (uint32_t)(now_ms - s_last_slot_ms);
         bool busy = any_channel_busy(now_ms);
         if (elapsed >= US_TDM_SLOT_MS && (!busy || elapsed >= (US_TDM_SLOT_MS + US_ECHO_BUSY_MAX_EXTRA_MS))) {
             s_last_slot_ms = now_ms;
             fire_tdm_slot(s_tdm_slot, now_ms);
-            s_tdm_slot = (uint8_t)((s_tdm_slot + 1U) % 3U);
-            s_scan_frames++;
+            s_tdm_slot = (uint8_t)((s_tdm_slot + 1U) % US_TDM_SLOTS);
+            if (s_tdm_slot == 0U) {
+                s_scan_frames++;
+            }
 
             if (!s_diag_mode && (s_peer_hub.state == LINK_STATE_BOUND_RUN ||
                                  s_peer_hub.state == LINK_STATE_READY_WAIT ||
@@ -517,4 +549,43 @@ void stm2_i_app_run(void)
                          dist_snapshot, r0, r1);
     }
     hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
+
+    if (s_force_stat || (uint32_t)(now_ms - s_last_stat_ms) >= 100U) {
+        char r0_san[17];
+        char r1_san[17];
+        uint16_t pin_mask;
+
+        s_force_stat = false;
+        s_last_stat_ms = now_ms;
+
+        pin_mask = (uint16_t)(s_ch_edge_mask & 0x3FU)
+                 | ((s_peer_hub.state >= LINK_STATE_LINKED) ? 0x0040U : 0U)
+                 | (hal_lcd_nb_is_online() ? 0x0080U : 0U)
+                 | 0x0100U
+                 | 0x0200U
+                 | 0x0400U;
+
+        sanitize_lcd16(s_lcd.target[0], r0_san);
+        sanitize_lcd16(s_lcd.target[1], r1_san);
+
+        hal_log_printf("$STATI,ms=%lu,st=%u,cal=%u,diag=%u,hz=%u,ceil=%u,lcd=%u,err=%lu,btn=%u,pin=%04X,d=%u,%u,%u,%u,%u,%u,r0=%s,r1=%s\r\n",
+                       (unsigned long)now_ms,
+                       (unsigned)s_peer_hub.state,
+                       s_cal_active ? 1U : 0U,
+                       s_diag_mode ? 1U : 0U,
+                       (unsigned)s_scan_hz,
+                       (unsigned)s_ceiling_mm,
+                       hal_lcd_nb_is_online() ? 1U : 0U,
+                       (unsigned long)g_link_hub.parser.crc_err_count,
+                       (unsigned)hal_btn_raw_mask(),
+                       (unsigned)pin_mask,
+                       (unsigned)dist_snapshot[0],
+                       (unsigned)dist_snapshot[1],
+                       (unsigned)dist_snapshot[2],
+                       (unsigned)dist_snapshot[3],
+                       (unsigned)dist_snapshot[4],
+                       (unsigned)dist_snapshot[5],
+                       r0_san,
+                       r1_san);
+    }
 }

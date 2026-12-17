@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-/* C Major Pentatonic (15 notes: C4..G6) */
+/* C Major Pentatonic (15 notes: C4..A6) */
 static const uint16_t kPentaHz[] = {
     262U, 294U, 330U, 392U, 440U,
     523U, 587U, 659U, 784U, 880U,
@@ -27,13 +27,42 @@ static const char kMajorName[][4] = {
     "C6 "
 };
 
+/* Measured physical HC-SR04 module center X coordinates (mm) */
+static const float kSensorXMm[CORE_N_CH] = {
+    CORE_SENSOR_X0_MM,
+    CORE_SENSOR_X1_MM,
+    CORE_SENSOR_X2_MM,
+    CORE_SENSOR_X3_MM,
+    CORE_SENSOR_X4_MM,
+    CORE_SENSOR_X5_MM
+};
+
 static float median3f(float a, float b, float c)
 {
-    float tmp;
-    if (a > b) { tmp = a; a = b; b = tmp; }
-    if (b > c) { tmp = b; b = c; c = tmp; }
-    if (a > b) { tmp = a; a = b; b = tmp; }
+    if (a > b) {
+        float t = a; a = b; b = t;
+    }
+    if (b > c) {
+        float t = b; b = c; c = t;
+    }
+    if (a > b) {
+        b = a;
+    }
     return b;
+}
+
+static float clampf(float v, float lo, float hi)
+{
+    if (!isfinite(v)) {
+        return lo;
+    }
+    if (v < lo) {
+        return lo;
+    }
+    if (v > hi) {
+        return hi;
+    }
+    return v;
 }
 
 float core_clamp_servo_us(float pulse_us)
@@ -80,16 +109,16 @@ static int8_t clamp_bin(int32_t b, int32_t max_idx)
     return (int8_t)b;
 }
 
-static int8_t schmitt_quantize(float prox_mm, int8_t cur_bin)
+static int8_t schmitt_quantize_bin(float bin_pos, int8_t cur_bin)
 {
-    const float hyst_thresh = 0.5f * CORE_SCALE_STEP_MM + CORE_HYST_MM;
-    int32_t raw_bin = (int32_t)rintf(prox_mm / CORE_SCALE_STEP_MM);
+    const float hyst_thresh = 0.5f + CORE_BIN_HYST;
+    int32_t raw_bin = (int32_t)rintf(bin_pos);
     if (raw_bin < 0) {
         raw_bin = 0;
     } else if (raw_bin > 10) {
         raw_bin = 10;
     }
-    if (cur_bin < 0 || fabsf(prox_mm - ((float)cur_bin * CORE_SCALE_STEP_MM)) > hyst_thresh) {
+    if (cur_bin < 0 || fabsf(bin_pos - (float)cur_bin) > hyst_thresh) {
         return (int8_t)raw_bin;
     }
     return cur_bin;
@@ -101,7 +130,7 @@ theremin_cfg_t theremin_default_cfg(void)
     cfg.h_min_mm = CORE_H_MIN_MM;
     cfg.h_max_mm = CORE_H_MAX_DEFAULT_MM;
     cfg.init_servo_us = CORE_SERVO_MID_US;
-    cfg.scale_mode = SCALE_MODE_PENTATONIC;
+    cfg.scale_mode = SCALE_MODE_CHROMATIC_GLIDE;
     cfg.wave_preset = WAVE_PRESET_STANDARD;
     cfg.octave_shift = 0;
     cfg.enable_c3_lead_guard = true;
@@ -129,13 +158,28 @@ void theremin_core_init(theremin_state_t *st, const theremin_cfg_t *cfg)
     st->cur_bin = -1;
     st->bass_bin = -1;
     st->cal_min_mm = CORE_EMPTY_MM;
+    st->euro_x.initialized = false;
+    st->euro_z.initialized = false;
+    st->map_init = false;
+    st->map_x_mm = 0.5f * CORE_ARRAY_SPAN_MM;
+    st->map_z_mm = 200.0f;
+    st->map_vx_mms = 0.0f;
+    st->map_vz_mms = 0.0f;
+    st->coast_frames = 0U;
 
     for (i = 0U; i < CORE_N_CH; ++i) {
-        st->hist[i][0] = CORE_EMPTY_MM;
-        st->hist[i][1] = CORE_EMPTY_MM;
-        st->hist[i][2] = CORE_EMPTY_MM;
-        st->onset_cnt[i] = 0U;
+        st->map_empty_streak[i] = 0U;
+        st->prev_raw_mm[i] = CORE_EMPTY_MM;
         st->filt_mm[i] = CORE_EMPTY_MM;
+        st->jump_val_mm[i] = CORE_EMPTY_MM;
+        st->med_buf[i][0] = CORE_EMPTY_MM;
+        st->med_buf[i][1] = CORE_EMPTY_MM;
+        st->med_buf[i][2] = CORE_EMPTY_MM;
+        st->med_idx[i] = 0U;
+        st->med_cnt[i] = 0U;
+        st->valid_streak[i] = 0U;
+        st->miss_streak[i] = 0U;
+        st->jump_pending[i] = 0U;
         st->eta[i] = 0.0f;
         st->vel[i] = 0.0f;
         st->cur_servo_us[i] = init_us;
@@ -189,24 +233,43 @@ void theremin_core_start_ceiling_cal(theremin_state_t *st, uint16_t num_frames)
     st->cal_min_mm = CORE_EMPTY_MM;
 }
 
+static uint16_t exp_duty_pm(float level)
+{
+    float pm;
+    if (!isfinite(level) || level <= 0.0f) {
+        return 0U;
+    }
+    if (level > 1.0f) {
+        level = 1.0f;
+    }
+    pm = 150.0f * powf(500.0f / 150.0f, level); /* 15.0% .. 50.0% max passive-buzzer SPL */
+    if (!isfinite(pm) || pm < 150.0f) {
+        return 150U;
+    }
+    if (pm > 500.0f) {
+        return 500U;
+    }
+    return (uint16_t)rintf(pm);
+}
+
 static void get_wave_params(wave_preset_t preset, float *cw2, float *gamma, float *kappa)
 {
     switch (preset) {
     case WAVE_PRESET_CALM:
-        *cw2 = 0.28f * 0.28f;
-        *gamma = 0.30f;
+        *cw2 = 0.25f * 0.25f;
+        *gamma = 0.48f;
         *kappa = 0.28f;
         break;
     case WAVE_PRESET_RESONANT:
-        *cw2 = 0.45f * 0.45f; /* Courant-safe: 0.45 <= 0.50 */
-        *gamma = 0.14f;
-        *kappa = 0.38f;
+        *cw2 = 0.42f * 0.42f; /* Courant-safe: 0.42 <= 0.50 */
+        *gamma = 0.26f;
+        *kappa = 0.40f;
         break;
     case WAVE_PRESET_STANDARD:
     default:
-        *cw2 = 0.38f * 0.38f; /* /theory-forge locked optimum */
-        *gamma = 0.22f;
-        *kappa = 0.35f;
+        *cw2 = 0.34f * 0.34f; /* Smooth critically-damped ocean wave */
+        *gamma = 0.42f;
+        *kappa = 0.38f;
         break;
     }
 }
@@ -220,14 +283,8 @@ void theremin_core_step(theremin_state_t *st,
     float h_min;
     float h_max;
     float inv_span;
-    hand_cluster_t clusters[3];
-    uint8_t raw_clusters = 0U;
-    bool in_cl = false;
-    float cl_min = CORE_EMPTY_MM;
-    float cl_w_sum = 0.0f;
-    float cl_x_sum = 0.0f;
-    float lead_d = CORE_EMPTY_MM;
-    float bass_d = CORE_EMPTY_MM;
+    int32_t i_peak = -1;
+    float d_peak = CORE_EMPTY_MM;
     float prev_e[CORE_N_CH];
     float cw2, gamma, kappa;
 
@@ -242,7 +299,9 @@ void theremin_core_step(theremin_state_t *st,
 
     h_min = st->cfg.h_min_mm;
     h_max = st->cfg.h_max_mm;
-    inv_span = 1.0f / (h_max - h_min);
+    inv_span = 1.0f / (((h_max < 400.0f ? h_max : 400.0f) > h_min + 20.0f)
+                       ? ((h_max < 400.0f ? h_max : 400.0f) - h_min)
+                       : 20.0f);
 
     /* 0. Optional Auto-Ceiling Calibration Window */
     if (st->cal_active) {
@@ -260,139 +319,264 @@ void theremin_core_step(theremin_state_t *st,
             theremin_core_set_ceiling_mm(st, st->cal_min_mm);
             out->cal_done_pulse = true;
             h_max = st->cfg.h_max_mm;
-            inv_span = 1.0f / (h_max - h_min);
+            inv_span = 1.0f / (((h_max < 400.0f ? h_max : 400.0f) > h_min + 20.0f)
+                               ? ((h_max < 400.0f ? h_max : 400.0f) - h_min)
+                               : 20.0f);
         }
     }
 
-    /* 1. 3-Tap Rolling Median + 2-Frame Onset Persistence Gate */
+    /* 1. Spike-Gated + 3-Tap Median + EMA Per-Channel Filter (160 ms 2-scan dropout bridge) */
     for (i = 0U; i < CORE_N_CH; ++i) {
-        float d_in = raw_mm[i];
-        float m;
-        if (!isfinite(d_in) || d_in < 0.0f || d_in > CORE_EMPTY_MM) {
-            d_in = CORE_EMPTY_MM;
-        }
-        st->hist[i][0] = st->hist[i][1];
-        st->hist[i][1] = st->hist[i][2];
-        st->hist[i][2] = d_in;
-        m = median3f(st->hist[i][0], st->hist[i][1], st->hist[i][2]);
+        float d_raw = raw_mm[i];
+        bool is_valid = isfinite(d_raw) && (d_raw >= h_min) && (d_raw < h_max);
 
-        if (m >= h_min && m < h_max) {
-            if (st->onset_cnt[i] < 2U) {
-                st->onset_cnt[i]++;
-            }
-            if (st->onset_cnt[i] >= 2U) {
-                st->filt_mm[i] = m;
+        if (st->filt_mm[i] >= h_max) {
+            /* Currently EMPTY: require 2 consistent valid frames to reject isolated 1-sample glitches */
+            if (is_valid) {
+                if (st->valid_streak[i] >= 1U &&
+                    fabsf(d_raw - st->prev_raw_mm[i]) <= CORE_SPIKE_JUMP_MM) {
+                    st->valid_streak[i] = 2U;
+                    st->filt_mm[i] = d_raw;
+                    st->med_buf[i][0] = d_raw;
+                    st->med_buf[i][1] = d_raw;
+                    st->med_buf[i][2] = d_raw;
+                    st->med_idx[i] = 0U;
+                    st->med_cnt[i] = 3U;
+                    st->miss_streak[i] = 0U;
+                    st->jump_pending[i] = 0U;
+                } else {
+                    st->valid_streak[i] = 1U;
+                    st->filt_mm[i] = CORE_EMPTY_MM;
+                }
+                st->prev_raw_mm[i] = d_raw;
             } else {
+                st->valid_streak[i] = 0U;
+                st->miss_streak[i] = 0U;
+                st->jump_pending[i] = 0U;
+                st->med_cnt[i] = 0U;
                 st->filt_mm[i] = CORE_EMPTY_MM;
+                st->prev_raw_mm[i] = CORE_EMPTY_MM;
             }
         } else {
-            st->onset_cnt[i] = 0U;
-            st->filt_mm[i] = CORE_EMPTY_MM;
+            /* Currently ACTIVE: 3-tap median + EMA on accepted readings, 160 ms dropout bridge */
+            if (is_valid) {
+                bool accept = false;
+                st->miss_streak[i] = 0U;
+                if (fabsf(d_raw - st->filt_mm[i]) <= CORE_SPIKE_JUMP_MM) {
+                    st->jump_pending[i] = 0U;
+                    accept = true;
+                } else if (st->jump_pending[i] != 0U &&
+                           fabsf(d_raw - st->jump_val_mm[i]) <= CORE_SPIKE_JUMP_MM) {
+                    st->jump_pending[i] = 0U;
+                    accept = true;
+                } else {
+                    st->jump_pending[i] = 1U;
+                    st->jump_val_mm[i] = d_raw;
+                }
+                if (accept) {
+                    float d_med;
+                    st->med_buf[i][st->med_idx[i]] = d_raw;
+                    st->med_idx[i] = (uint8_t)((st->med_idx[i] + 1U) % 3U);
+                    if (st->med_cnt[i] < 3U) {
+                        st->med_cnt[i]++;
+                    }
+                    d_med = (st->med_cnt[i] >= 3U)
+                                ? median3f(st->med_buf[i][0], st->med_buf[i][1], st->med_buf[i][2])
+                                : d_raw;
+                    st->filt_mm[i] = 0.45f * d_med + 0.55f * st->filt_mm[i];
+                }
+                st->prev_raw_mm[i] = d_raw;
+            } else {
+                st->jump_pending[i] = 0U;
+                st->miss_streak[i]++;
+                if (st->miss_streak[i] >= CORE_MISS_BRIDGE_FRAMES) {
+                    st->filt_mm[i] = CORE_EMPTY_MM;
+                    st->valid_streak[i] = 0U;
+                    st->miss_streak[i] = 0U;
+                    st->med_cnt[i] = 0U;
+                    st->prev_raw_mm[i] = CORE_EMPTY_MM;
+                }
+            }
+        }
+
+        if (st->filt_mm[i] < h_max && st->filt_mm[i] < d_peak) {
+            d_peak = st->filt_mm[i];
+            i_peak = (int32_t)i;
         }
     }
 
-    /* 2. Connected-Component 1-2 Hand Cluster Extraction */
-    memset(clusters, 0, sizeof(clusters));
+    /* 2. /theory-forge 2D Huber-MAP Gauss-Newton Multilateration + Safe Baseline Fallback */
     for (i = 0U; i < CORE_N_CH; ++i) {
-        float fi = st->filt_mm[i];
-        if (fi < h_max) {
-            float w = h_max - fi;
-            if (!in_cl) {
-                in_cl = true;
-                cl_min = fi;
-                cl_w_sum = w;
-                cl_x_sum = (float)i * w;
-            } else {
-                if (fi < cl_min) {
-                    cl_min = fi;
-                }
-                cl_w_sum += w;
-                cl_x_sum += (float)i * w;
-            }
-        } else if (in_cl) {
-            if (raw_clusters < 3U) {
-                clusters[raw_clusters].active = true;
-                clusters[raw_clusters].d_min_mm = cl_min;
-                clusters[raw_clusters].weight = cl_w_sum;
-                clusters[raw_clusters].x_pos = (cl_w_sum > 1e-3f) ? (cl_x_sum / cl_w_sum) : 0.0f;
-                raw_clusters++;
-            }
-            in_cl = false;
+        if (st->filt_mm[i] < h_max) {
+            st->map_empty_streak[i] = 0U;
+        } else if (st->map_empty_streak[i] < 20U) {
+            st->map_empty_streak[i]++;
         }
     }
-    if (in_cl && raw_clusters < 3U) {
-        clusters[raw_clusters].active = true;
-        clusters[raw_clusters].d_min_mm = cl_min;
-        clusters[raw_clusters].weight = cl_w_sum;
-        clusters[raw_clusters].x_pos = (cl_w_sum > 1e-3f) ? (cl_x_sum / cl_w_sum) : 0.0f;
-        raw_clusters++;
-    }
 
-    /* 3. C3 Lead-Cluster Hijack Guard & 2-Hand Persistence Gate */
-    if (!st->cfg.enable_c3_lead_guard) {
-        /* Legacy golden-parity mode: rightmost cluster is lead_d */
-        out->active_hands = raw_clusters;
-        if (raw_clusters > 0U) {
-            lead_d = clusters[raw_clusters - 1U].d_min_mm;
-            out->hand[0] = clusters[0];
-            if (raw_clusters >= 2U) {
-                out->hand[1] = clusters[raw_clusters - 1U];
-                bass_d = clusters[0].d_min_mm;
+    if (i_peak >= 0) {
+        int32_t j0 = (i_peak > 0) ? (i_peak - 1) : 0;
+        int32_t j1 = (i_peak < (int32_t)(CORE_N_CH - 1U)) ? (i_peak + 1) : (int32_t)(CORE_N_CH - 1U);
+        st->coast_frames = 0U;
+        if (i_peak < (int32_t)(CORE_N_CH - 2U) && st->filt_mm[i_peak + 1] <= (d_peak + 8.0f)) {
+            j1 = i_peak + 2;
+        }
+        int32_t j;
+        float w_sum = 0.0f;
+        float x_num = 0.0f;
+        float z_num = 0.0f;
+
+        for (j = j0; j <= j1; ++j) {
+            float dj = st->filt_mm[j];
+            if (dj < h_max) {
+                float prox = h_max - dj;
+                float wj = prox * prox;
+                w_sum += wj;
+                x_num += kSensorXMm[j] * wj;
+                z_num += dj * wj;
             }
         }
-    } else {
-        if (raw_clusters == 0U) {
-            st->two_hand_persist = 0U;
-            out->active_hands = 0U;
-        } else if (raw_clusters == 1U) {
-            st->two_hand_persist = 0U;
-            out->active_hands = 1U;
-            out->hand[0] = clusters[0];
-            lead_d = clusters[0].d_min_mm;
-        } else {
-            /* Pick top-2 clusters by proximity weight W_k */
-            uint8_t best_k = 0U;
-            uint8_t second_k = 1U;
-            if (clusters[1].weight > clusters[0].weight) {
-                best_k = 1U;
-                second_k = 0U;
-            }
-            if (raw_clusters == 3U) {
-                if (clusters[2].weight > clusters[best_k].weight) {
-                    second_k = best_k;
-                    best_k = 2U;
-                } else if (clusters[2].weight > clusters[second_k].weight) {
-                    second_k = 2U;
+
+        if (w_sum > 1e-3f) {
+            const float x_span_mm = CORE_ARRAY_SPAN_MM;
+            const float inv_var_d = 1.0f / (8.0f * 8.0f);
+            const float inv_var_px = 1.0f / (26.0f * 26.0f);
+            const float inv_var_pz = 1.0f / (18.0f * 18.0f);
+            const float inv_var_fb = 1.0f / (28.0f * 28.0f);
+            float x_fb_mm = clampf(x_num / w_sum, 0.0f, x_span_mm);
+            float z_fb_mm = clampf(z_num / w_sum, h_min, h_max);
+            float xk, zk;
+
+            if (!st->map_init || !isfinite(st->map_x_mm) || !isfinite(st->map_z_mm)) {
+                st->map_x_mm = x_fb_mm;
+                st->map_z_mm = z_fb_mm;
+                st->map_vx_mms = 0.0f;
+                st->map_vz_mms = 0.0f;
+                st->map_init = true;
+                xk = x_fb_mm;
+                zk = z_fb_mm;
+            } else {
+                float x_pred = clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, x_span_mm);
+                float z_pred = clampf(st->map_z_mm + st->map_vz_mms * CORE_DT_S, h_min, h_max);
+                bool solver_ok = true;
+                uint32_t iter;
+
+                xk = x_pred;
+                zk = z_pred;
+                for (iter = 0U; iter < 2U; ++iter) {
+                    float h00 = inv_var_px + inv_var_fb;
+                    float h01 = 0.0f;
+                    float h11 = inv_var_pz;
+                    float g0 = inv_var_px * (xk - x_pred) + inv_var_fb * (xk - x_fb_mm);
+                    float g1 = inv_var_pz * (zk - z_pred);
+                    float det;
+
+                    for (i = 0U; i < CORE_N_CH; ++i) {
+                        float dm = st->filt_mm[i];
+                        if (dm < h_max && dm <= (d_peak + 45.0f)) {
+                            float xi = kSensorXMm[i];
+                            float diff = xk - xi;
+                            float ad = fabsf(diff);
+                            float r_hat, jx, jz, res, ares, wt;
+                            if (ad <= CORE_PALM_HALF_W_MM) {
+                                r_hat = zk;
+                                jx = 0.0f;
+                            } else {
+                                float dx_eff = ad - CORE_PALM_HALF_W_MM;
+                                r_hat = sqrtf(dx_eff * dx_eff + zk * zk);
+                                jx = (dx_eff / r_hat) * ((diff > 0.0f) ? 1.0f : -1.0f);
+                            }
+                            jz = zk / r_hat;
+                            res = r_hat - dm;
+                            ares = fabsf(res);
+                            wt = (ares <= CORE_MAP_HUBER_DELTA)
+                                     ? inv_var_d
+                                     : (inv_var_d * CORE_MAP_HUBER_DELTA / ares);
+                            h00 += wt * jx * jx;
+                            h01 += wt * jx * jz;
+                            h11 += wt * jz * jz;
+                            g0 += wt * jx * res;
+                            g1 += wt * jz * res;
+                        }
+                    }
+
+                    det = h00 * h11 - h01 * h01;
+                    if (!isfinite(det) || det <= 1e-12f) {
+                        solver_ok = false;
+                        break;
+                    }
+                    {
+                        float inv_det = 1.0f / det;
+                        float sx = clampf(-(h11 * g0 - h01 * g1) * inv_det, -45.0f, 45.0f);
+                        float sz = clampf(-(-h01 * g0 + h00 * g1) * inv_det, -45.0f, 45.0f);
+                        xk = clampf(xk + sx, 0.0f, x_span_mm);
+                        zk = clampf(zk + sz, h_min, h_max);
+                    }
+                }
+
+                /* Safe Baseline Fallback circuit-breaker on any numerical anomaly */
+                if (!solver_ok || !isfinite(xk) || !isfinite(zk)) {
+                    xk = x_fb_mm;
+                    zk = z_fb_mm;
+                    st->map_init = false;
+                    st->map_vx_mms = 0.0f;
+                    st->map_vz_mms = 0.0f;
+                } else {
+                    float nx_v = 0.65f * st->map_vx_mms + 0.35f * ((xk - st->map_x_mm) / CORE_DT_S);
+                    float nz_v = 0.65f * st->map_vz_mms + 0.35f * ((zk - st->map_z_mm) / CORE_DT_S);
+                    st->map_vx_mms = clampf(nx_v, -650.0f, 650.0f);
+                    st->map_vz_mms = clampf(nz_v, -650.0f, 650.0f);
+                    st->map_x_mm = xk;
+                    st->map_z_mm = zk;
                 }
             }
 
-            if (clusters[second_k].weight >= CORE_TWO_HAND_MIN_W) {
-                if (st->two_hand_persist < CORE_TWO_HAND_PERSIST) {
-                    st->two_hand_persist++;
-                }
-            } else {
-                st->two_hand_persist = 0U;
-            }
+            {
+                float x_sens = clampf((xk / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
+                float x_prev = st->euro_x.x_prev;
+                bool x_was_init = st->euro_x.initialized;
+                float x_out = (x_was_init && fabsf(x_sens - x_prev) < CORE_X_DEADBAND) ? x_prev : x_sens;
+                st->euro_x.x_prev = x_out;
+                st->euro_x.initialized = true;
+                st->euro_z.x_prev = zk;
+                st->euro_z.initialized = true;
 
-            if (st->two_hand_persist >= CORE_TWO_HAND_PERSIST) {
-                uint8_t left_k = (clusters[best_k].x_pos <= clusters[second_k].x_pos) ? best_k : second_k;
-                uint8_t right_k = (left_k == best_k) ? second_k : best_k;
-                out->active_hands = 2U;
-                out->hand[0] = clusters[left_k];
-                out->hand[1] = clusters[right_k];
-                bass_d = clusters[left_k].d_min_mm;
-                lead_d = clusters[right_k].d_min_mm;
-            } else {
-                /* Lock onto heaviest/closest cluster -> immune to 1-2 frame outer ghosts */
                 out->active_hands = 1U;
-                out->hand[0] = clusters[best_k];
-                lead_d = clusters[best_k].d_min_mm;
+                out->hand[0].active = true;
+                out->hand[0].x_pos = x_out;
+                out->hand[0].d_min_mm = zk;
+                out->hand[0].weight = w_sum;
             }
         }
+    } else if (armed && st->map_init && fabsf(st->map_vx_mms) > 60.0f &&
+               st->coast_frames < CORE_COAST_MAX_FRAMES) {
+        float x_sens;
+        st->map_x_mm = clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, CORE_ARRAY_SPAN_MM);
+        st->map_vx_mms *= 0.85f;
+        st->coast_frames++;
+        x_sens = clampf((st->map_x_mm / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
+        st->euro_x.x_prev = x_sens;
+        st->euro_x.initialized = true;
+        st->euro_z.x_prev = st->map_z_mm;
+        st->euro_z.initialized = true;
+
+        out->active_hands = 1U;
+        out->hand[0].active = true;
+        out->hand[0].x_pos = x_sens;
+        out->hand[0].d_min_mm = st->map_z_mm;
+        out->hand[0].weight = 100.0f;
     }
 
-    /* 4. Schmitt-Trigger Quantizer & 3-Voice Chord Allocator (Fail-Closed when !armed) */
+    /* 3. Horizontal X -> Pitch Mapping (Fail-Closed mute when !armed or hand absent) */
     if (!armed || out->active_hands == 0U) {
+        if (out->active_hands == 0U || !armed) {
+            st->euro_x.initialized = false;
+            st->euro_z.initialized = false;
+            st->map_init = false;
+            st->map_vx_mms = 0.0f;
+            st->map_vz_mms = 0.0f;
+            st->coast_frames = 0U;
+        }
         st->cur_bin = -1;
         st->bass_bin = -1;
         out->lead_bin = -1;
@@ -400,110 +584,186 @@ void theremin_core_step(theremin_state_t *st,
         out->voices_hz[0] = 0U;
         out->voices_hz[1] = 0U;
         out->voices_hz[2] = 0U;
+        out->voices_duty_pm[0] = 0U;
+        out->voices_duty_pm[1] = 0U;
+        out->voices_duty_pm[2] = 0U;
         memcpy(out->note_name, "---", 4U);
     } else {
-        float prox_lead = h_max - lead_d;
-        st->cur_bin = schmitt_quantize(prox_lead, st->cur_bin);
-        out->lead_bin = st->cur_bin;
+        float x_norm = clampf(out->hand[0].x_pos * 0.2f, 0.0f, 1.0f);
+        float z_norm = clampf((out->hand[0].d_min_mm - h_min) * inv_span, 0.0f, 1.0f);
+        out->bass_bin = -1;
+        st->bass_bin = -1;
+
+        /* Hand-height-coupled 3-buzzer staged exponential PWM duty crescendo (hand UP -> louder) */
+        out->voices_duty_pm[0] = exp_duty_pm(z_norm);
+        out->voices_duty_pm[1] = (z_norm > 0.25f) ? exp_duty_pm((z_norm - 0.25f) / 0.75f) : 0U;
+        out->voices_duty_pm[2] = (z_norm > 0.55f) ? exp_duty_pm((z_norm - 0.55f) / 0.45f) : 0U;
 
         if (st->cfg.scale_mode == SCALE_MODE_CHROMATIC_GLIDE) {
-            float f_lead = 261.63f * powf(2.0f, prox_lead / 200.0f);
+            /* Continuous 2.5-octave pure unison theremin glide: G3 (196 Hz) .. C#6 (1109 Hz)
+             * -> with STM1 +1 octave shift: 392 Hz .. 2217 Hz in loud resonant sweet spot */
+            float f_lead = 196.0f * powf(2.0f, x_norm * 2.5f);
+            uint16_t f_out;
             if (!isfinite(f_lead) || f_lead < 130.0f) {
-                f_lead = 261.63f;
+                f_lead = 196.0f;
             } else if (f_lead > 2093.0f) {
                 f_lead = 2093.0f;
             }
-            if (out->active_hands == 1U) {
-                out->voices_hz[0] = apply_octave((uint16_t)rintf(f_lead), st->cfg.octave_shift);
-                out->voices_hz[1] = apply_octave((uint16_t)rintf(f_lead * 1.25f), st->cfg.octave_shift);
-                out->voices_hz[2] = apply_octave((uint16_t)rintf(f_lead * 1.50f), st->cfg.octave_shift);
-            } else {
-                float prox_bass = h_max - bass_d;
-                float f_bass = 130.81f * powf(2.0f, prox_bass / 200.0f);
-                st->bass_bin = schmitt_quantize(prox_bass, st->bass_bin);
-                out->bass_bin = st->bass_bin;
-                out->voices_hz[0] = apply_octave((uint16_t)rintf(f_bass), st->cfg.octave_shift);
-                out->voices_hz[1] = apply_octave((uint16_t)rintf(f_bass * 1.50f), st->cfg.octave_shift);
-                out->voices_hz[2] = apply_octave((uint16_t)rintf(f_lead), st->cfg.octave_shift);
-            }
+            st->cur_bin = clamp_bin((int32_t)rintf(x_norm * 10.0f), 10);
+            out->lead_bin = st->cur_bin;
+            f_out = apply_octave((uint16_t)rintf(f_lead), st->cfg.octave_shift);
+            out->voices_hz[0] = f_out;
+            out->voices_hz[1] = f_out;
+            out->voices_hz[2] = f_out;
             memcpy(out->note_name, "GLD", 4U);
         } else {
             const uint16_t *tbl = (st->cfg.scale_mode == SCALE_MODE_C_MAJOR) ? kMajorHz : kPentaHz;
             const char (*names)[4] = (st->cfg.scale_mode == SCALE_MODE_C_MAJOR) ? kMajorName : kPentaName;
-            int8_t b0 = clamp_bin((int32_t)st->cur_bin, 10);
+            float bin_pos = x_norm * 10.0f;
+            int8_t b0;
+            uint16_t f_out;
 
-            if (out->active_hands == 1U) {
-                /* 1-hand: auto 3-voice diatonic/pentatonic triad */
-                out->voices_hz[0] = apply_octave(tbl[b0], st->cfg.octave_shift);
-                out->voices_hz[1] = apply_octave(tbl[b0 + 2], st->cfg.octave_shift);
-                out->voices_hz[2] = apply_octave(tbl[b0 + 4], st->cfg.octave_shift);
-            } else {
-                /* 2-hand: Left = Bass Root + 5th (1 octave down), Right = Lead Melody */
-                float prox_bass = h_max - bass_d;
-                int8_t bb;
-                st->bass_bin = schmitt_quantize(prox_bass, st->bass_bin);
-                out->bass_bin = st->bass_bin;
-                bb = clamp_bin((int32_t)st->bass_bin, 10);
-                out->voices_hz[0] = apply_octave((uint16_t)(tbl[bb] / 2U), st->cfg.octave_shift);
-                out->voices_hz[1] = apply_octave((uint16_t)(tbl[bb + 4] / 2U), st->cfg.octave_shift);
-                out->voices_hz[2] = apply_octave(tbl[b0], st->cfg.octave_shift);
-            }
+            st->cur_bin = schmitt_quantize_bin(bin_pos, st->cur_bin);
+            out->lead_bin = st->cur_bin;
+            b0 = clamp_bin((int32_t)st->cur_bin, 10);
+
+            f_out = apply_octave(tbl[b0], st->cfg.octave_shift);
+            out->voices_hz[0] = f_out;
+            out->voices_hz[1] = f_out;
+            out->voices_hz[2] = f_out;
             memcpy(out->note_name, names[b0], 4U);
         }
     }
 
-    /* 5. Discrete 1D Damped Coupled Wave + 3.5 deg/20 ms Slew Limiter + [600, 2400] Clamp */
+    /* 4. Direct Hand-Height Z -> 1D Damped Coupled Wave (hand UP -> wave UP, calm when absent) */
     get_wave_params(st->cfg.wave_preset, &cw2, &gamma, &kappa);
     for (i = 0U; i < CORE_N_CH; ++i) {
         prev_e[i] = st->eta[i];
     }
 
+    /* Loop A: Update logical wave eta[0..5] in left-to-right ultrasonic order */
+    {
+        float wave_hi = (h_max < 340.0f) ? h_max : 340.0f;
+        float inv_wave_span = 1.0f / ((wave_hi > h_min + 20.0f) ? (wave_hi - h_min) : 20.0f);
+
+        for (i = 0U; i < CORE_N_CH; ++i) {
+            if (!armed) {
+                st->vel[i] *= 0.5f;
+                st->eta[i] *= 0.85f;
+            } else {
+                float fi = st->filt_mm[i];
+                float u_ch = 0.0f;
+                float ec = prev_e[i];
+                float left = (i > 0U) ? prev_e[i - 1U] : ec;
+                float right = (i < (CORE_N_CH - 1U)) ? prev_e[i + 1U] : ec;
+                float acc;
+                float nv;
+                float ne;
+
+                if (fi < h_max) {
+                    float h_norm = clampf((fi - h_min) * inv_wave_span, 0.0f, 1.0f);
+                    u_ch = 0.15f + 0.85f * h_norm;
+                }
+
+                acc = cw2 * (left - 2.0f * ec + right) - gamma * st->vel[i] + kappa * (u_ch - ec);
+                nv = st->vel[i] + acc;
+                ne = ec + nv;
+
+                /* NaN / Inf safe circuit-breaker */
+                if (!isfinite(nv) || !isfinite(ne)) {
+                    nv = 0.0f;
+                    ne = 0.5f;
+                }
+                if (ne < 0.0f) {
+                    ne = 0.0f;
+                } else if (ne > 1.0f) {
+                    ne = 1.0f;
+                }
+                st->vel[i] = nv;
+                st->eta[i] = ne;
+            }
+            out->eta[i] = st->eta[i];
+        }
+    }
+
+    /* Loop B: Map logical wave to physical servos (full-lift gain + optional LR mirror) */
     for (i = 0U; i < CORE_N_CH; ++i) {
         float target_us;
         float delta;
         float ns;
 
         if (!armed) {
-            /* Fail-closed: decay wave and smoothly slew all 6 servos to 1500 us (90 deg) */
-            st->vel[i] *= 0.5f;
-            st->eta[i] *= 0.85f;
+            /* Fail-closed: smoothly slew all 6 servos to 1500 us (90 deg) */
             target_us = CORE_SERVO_MID_US;
         } else {
-            float fi = st->filt_mm[i];
-            float u_ch = (fi < h_max) ? ((h_max - fi) * inv_span) : 0.0f;
-            float ec = prev_e[i];
-            float left = (i > 0U) ? prev_e[i - 1U] : ec;
-            float right = (i < (CORE_N_CH - 1U)) ? prev_e[i + 1U] : ec;
-            float acc = cw2 * (left - 2.0f * ec + right) - gamma * st->vel[i] + kappa * (u_ch - ec);
-            float nv = st->vel[i] + acc;
-            float ne = ec + nv;
-
-            /* NaN / Inf safe circuit-breaker */
-            if (!isfinite(nv) || !isfinite(ne)) {
-                nv = 0.0f;
-                ne = 0.5f;
-            }
-            if (ne < 0.0f) {
-                ne = 0.0f;
-            } else if (ne > 1.0f) {
-                ne = 1.0f;
-            }
-            st->vel[i] = nv;
-            st->eta[i] = ne;
-            target_us = CORE_SERVO_MIN_US + ne * (CORE_SERVO_MAX_US - CORE_SERVO_MIN_US);
+            uint32_t src = (CORE_SERVO_FLIP_LR == 1U) ? (CORE_N_CH - 1U - i) : i;
+            float drive = clampf(st->eta[src] * 1.38f, 0.0f, 1.0f);
+            /* Map wave drive [0, 1] into SG90 full-lift window [750, 2250] us */
+#if (CORE_SERVO_INVERT == 1U)
+            target_us = CORE_SERVO_WAVE_MAX_US - drive * (CORE_SERVO_WAVE_MAX_US - CORE_SERVO_WAVE_MIN_US);
+#else
+            target_us = CORE_SERVO_WAVE_MIN_US + drive * (CORE_SERVO_WAVE_MAX_US - CORE_SERVO_WAVE_MIN_US);
+#endif
         }
 
         delta = target_us - st->cur_servo_us[i];
-        if (delta > CORE_MAX_SLEW_US) {
+        if (armed && fabsf(delta) < CORE_SERVO_DEADBAND_US) {
+            delta = 0.0f;
+        } else if (delta > CORE_MAX_SLEW_US) {
             delta = CORE_MAX_SLEW_US;
         } else if (delta < -CORE_MAX_SLEW_US) {
             delta = -CORE_MAX_SLEW_US;
         }
         ns = core_clamp_servo_us(st->cur_servo_us[i] + delta);
         st->cur_servo_us[i] = ns;
-        out->eta[i] = st->eta[i];
         out->servo_us[i] = ns;
         out->servo_u16[i] = (uint16_t)rintf(ns);
+    }
+}
+
+static uint32_t ecg_hash32(uint32_t x)
+{
+    x = (x + 1U) * 0x9E3779B9U;
+    x ^= x >> 16U;
+    x *= 0x85EBCA6BU;
+    x ^= x >> 13U;
+    x *= 0xC2B2AE35U;
+    x ^= x >> 16U;
+    return x;
+}
+
+static uint8_t ecg_beat_col(uint32_t pass, uint32_t slot, uint32_t phase)
+{
+    uint32_t beat_uid = pass * 3U + slot;
+    uint32_t h = ecg_hash32(beat_uid);
+    uint32_t r_peak = 4U + (h & 3U);
+    uint32_t s_dip  = (h >> 2U) & 1U;
+    uint32_t p_bump = (h >> 3U) & 1U;
+    uint32_t t_bump = (h >> 4U) & 1U;
+
+    if (pass > 0U) {
+        uint32_t prev_r = 4U + (ecg_hash32((pass - 1U) * 3U + slot) & 3U);
+        if (r_peak == prev_r) {
+            r_peak = 4U + ((r_peak - 4U + 1U + ((h >> 5U) % 3U)) & 3U);
+        }
+    }
+
+    switch (phase) {
+    case 1U: /* P wave */
+        return p_bump ? 0x08U : 0x04U;
+    case 2U: /* Q dip (row 1) */
+        return 0x02U;
+    case 3U: /* R peak (center-left of 8x8 panel, row 2..r_peak) */
+        return (uint8_t)(((1U << (r_peak + 1U)) - 1U) & ~0x03U);
+    case 4U: /* S dip (center-right of 8x8 panel, row 0 or row 1) */
+        if (s_dip == 0U) {
+            return (r_peak >= 6U) ? 0x0FU : 0x07U;
+        }
+        return (r_peak >= 6U) ? 0x0EU : 0x06U;
+    case 6U: /* T wave */
+        return (r_peak >= 5U || t_bump) ? 0x08U : 0x04U;
+    default: /* Isoelectric baseline (row 2: cols 0, 5, 7) */
+        return 0x04U;
     }
 }
 
@@ -540,22 +800,30 @@ void theremin_render_dot24x8(const theremin_out_t *out,
     }
 
     if (link_state != LINK_STATE_BOUND_RUN || out == NULL) {
-        /* Gentle scanning sonar dot while waiting for READY / BIND_GRANT */
-        uint32_t pos = (tick_ms / 60U) % 46U;
-        uint32_t c = (pos < 24U) ? pos : (46U - pos);
-        if (c < 24U) {
-            out_cols[c] = 0x18U;
-            if (c > 0U) {
-                out_cols[c - 1U] |= 0x08U;
-            }
-            if (c < 23U) {
-                out_cols[c + 1U] |= 0x08U;
+        /* Hospital bedside ECG monitor: glowing vertical scanline (0xFF) + 1-col dark lead gap
+         * sweeps right at 75 ms/col, refreshing each 8x8 panel's centered beat with random amplitude. */
+        uint32_t step       = tick_ms / 75U;
+        uint32_t sweep_pass = step / 24U;
+        uint32_t head       = step % 24U;
+        uint32_t erase_col  = (head + 1U) % 24U;
+
+        for (col = 0U; col < 24U; ++col) {
+            if (col == head) {
+                out_cols[col] = 0xFFU;
+            } else if (col == erase_col) {
+                out_cols[col] = 0x00U;
+            } else if (col < head) {
+                out_cols[col] = ecg_beat_col(sweep_pass, col / 8U, col % 8U);
+            } else if (sweep_pass > 0U) {
+                out_cols[col] = ecg_beat_col(sweep_pass - 1U, col / 8U, col % 8U);
+            } else {
+                out_cols[col] = 0x00U;
             }
         }
         return;
     }
 
-    /* BOUND_RUN: Smoothstep-interpolated 24-col ocean wave (clean row-0 valleys, dynamic S-curve crests to row 7) */
+    /* BOUND_RUN: Smoothstep-interpolated 24-col ocean wave (full 5..45 cm range across row 0..7) */
     for (col = 0U; col < 24U; ++col) {
         float pos = ((float)col * 5.0f) / 23.0f;
         uint32_t idx0 = (uint32_t)pos;
@@ -563,7 +831,7 @@ void theremin_render_dot24x8(const theremin_out_t *out,
         float frac = pos - (float)idx0;
         float sfrac = frac * frac * (3.0f - 2.0f * frac);
         float h = out->eta[idx0] * (1.0f - sfrac) + out->eta[idx1] * sfrac;
-        float t = (h - 0.07f) / 0.50f;
+        float t = (h - 0.04f) / 0.92f;
         float shaped;
         int32_t rows;
         uint8_t mask = 0U;

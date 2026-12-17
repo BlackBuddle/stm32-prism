@@ -68,6 +68,13 @@ void ui_btn_tick_1ms(ui_btn_tracker_t *b, bool raw_active_low_pressed, uint32_t 
     }
 }
 
+void ui_btn_inject(ui_btn_tracker_t *b, ui_btn_event_t evt)
+{
+    if (b != NULL && evt != UI_BTN_EVT_NONE) {
+        b->pending_evt = evt;
+    }
+}
+
 ui_btn_event_t ui_btn_pop_event(ui_btn_tracker_t *b)
 {
     ui_btn_event_t evt;

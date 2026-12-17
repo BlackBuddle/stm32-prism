@@ -46,6 +46,7 @@ typedef struct {
 /* ---------- Button Debounce & Gesture API ---------- */
 void ui_btn_init(ui_btn_tracker_t *b);
 void ui_btn_tick_1ms(ui_btn_tracker_t *b, bool raw_active_low_pressed, uint32_t now_ms);
+void ui_btn_inject(ui_btn_tracker_t *b, ui_btn_event_t evt);
 ui_btn_event_t ui_btn_pop_event(ui_btn_tracker_t *b);
 
 /* ---------- Non-Blocking Incremental LCD API ---------- */

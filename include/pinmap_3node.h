@@ -55,9 +55,10 @@ typedef enum {
 #define US_IC_PSC                   99U
 #define US_IC_ARR                   65535U
 #define US_IC_FILTER                4U      /* Digital EMI glitch filter */
-#define US_TDM_SLOT_MS              18U     /* Anti-aliasing 18 ms 3-slot TDM */
-#define US_ECHO_BUSY_MAX_EXTRA_MS   4U      /* Echo-Busy interlock grace */
-#define US_ECHO_TIMEOUT_MS          24U     /* Hard echo timeout -> EMPTY_MM */
+#define US_TDM_SLOTS                3U      /* Far-pair 2-TX ({0,3}, {1,4}, {2,5}) across 24.3-24.8 cm */
+#define US_TDM_SLOT_MS              7U      /* 7 ms * 3 = 21 ms full 6-ch cycle = 47.6 Hz/ch */
+#define US_ECHO_BUSY_MAX_EXTRA_MS   1U      /* Echo-Busy interlock grace */
+#define US_ECHO_TIMEOUT_MS          6U      /* Hard echo timeout (< US_TDM_SLOT_MS) -> EMPTY_MM */
 #define US_TRIG_PULSE_US            10U
 
 /* Buzzer PWM timer base (1 MHz tick -> ARR = (1000000 / freq) - 1) */

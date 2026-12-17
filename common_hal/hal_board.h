@@ -29,8 +29,20 @@ uint16_t hal_make_boot_nonce(uint8_t node_id);
 void     hal_led_set(bool on);
 void     hal_led_toggle(void);
 bool     hal_btn_raw_pressed(uint8_t btn_idx);
+uint8_t  hal_btn_raw_mask(void);
 bool     hal_boot_diag_requested(void);
+void     hal_btn_inject(uint8_t btn_idx, ui_btn_event_t evt);
 ui_btn_event_t hal_btn_pop(uint8_t btn_idx);
+
+/* Shared Non-Blocking '!' Line Command Parser */
+typedef struct {
+    char    buf[32];
+    uint8_t len;
+    bool    active;
+} hal_cmd_line_t;
+
+bool     hal_cmd_feed_byte(hal_cmd_line_t *ctx, uint8_t byte, char out_line[32], bool *was_line_byte);
+bool     hal_cmd_handle_common(const char *line, const char *node_name, uint32_t now_ms, bool *force_stat_out);
 
 /* Non-Blocking USART2 PC CSV Logger & RX Command Poll (Zero HAL_UART_Transmit) */
 void     hal_log_write(const char *str);

@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PRISM Studio — 3-Node STM32 Orchestra &amp; Control Console</title>
+  <link rel="icon" type="image/png" href="/assets/prism-icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="top-bar">
+      <div class="brand">
+        <img class="brand-mark" src="/assets/prism-icon.png" alt="PRISM Studio" width="32" height="32" />
+        <div class="brand-title">
+          <strong>PRISM STUDIO</strong>
+          <span>3-NODE STM32F411 CONSOLE</span>
+        </div>
+      </div>
+
+      <!-- 3-Node Live Status Pills -->
+      <div class="node-pills" aria-label="STM32 노드 연결 상태">
+        <div class="node-pill" id="pill-stm1" data-status="DISCONNECTED">
+          <span class="status-dot"></span>
+          <span class="node-pill-name mono">STM1</span>
+          <span class="node-pill-port mono" id="pill-port-stm1">OFFLINE</span>
+        </div>
+        <div class="node-pill" id="pill-stm2_i" data-status="DISCONNECTED">
+          <span class="status-dot"></span>
+          <span class="node-pill-name mono">STM2-I</span>
+          <span class="node-pill-port mono" id="pill-port-stm2_i">OFFLINE</span>
+        </div>
+        <div class="node-pill" id="pill-stm2_o" data-status="DISCONNECTED">
+          <span class="status-dot"></span>
+          <span class="node-pill-name mono">STM2-O</span>
+          <span class="node-pill-port mono" id="pill-port-stm2_o">OFFLINE</span>
+        </div>
+      </div>
+
+      <!-- Audio Routing, Input Source, Master Bind -->
+      <div class="top-controls">
+        <div class="seg-group" role="group" aria-label="오디오 출력 라우팅">
+          <button type="button" class="seg-btn active-gold" id="btn-audio-pc" data-mode="pc">
+            PC 사운드 (부저 자동음소거)
+          </button>
+          <button type="button" class="seg-btn" id="btn-audio-hw" data-mode="hw">
+            STM1 부저 전용
+          </button>
+        </div>
+
+        <div class="hw-buzzer-badge mono" id="hw-buzzer-badge" data-state="syncing" title="STM1 하드웨어 부저 음소거 확인 상태">
+          <span id="hw-buzzer-text">HW BUZZER: MUTED</span>
+        </div>
+
+        <div class="seg-group" role="group" aria-label="연주 입력 소스">
+          <button type="button" class="seg-btn" id="btn-src-live" data-src="live">LIVE 3-STM32</button>
+          <button type="button" class="seg-btn active" id="btn-src-sim" data-src="sim">SIM / MOUSE</button>
+        </div>
+
+        <button type="button" class="btn-primary" id="btn-master-bind" title="STM1에 !BIND 전송">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6.5 9.5L9.5 6.5M5.5 11.5L4 13a2.1 2.1 0 0 1-3-3l1.5-1.5m8-4L12 3a2.1 2.1 0 0 1 3 3l-1.5 1.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          MASTER BIND
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary 5-Tab Bar -->
+    <nav class="tab-bar" aria-label="작업 공간 탭">
+      <div class="tab-list" role="tablist">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="stage">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2 12c2-6 4-6 6 0s4 6 6-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          STAGE &amp; SYNTH <span class="tab-sub">메인 연주 무대</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="hw">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="5" rx="1" stroke="currentColor" stroke-width="1.4" />
+            <circle cx="4.5" cy="12" r="1.4" stroke="currentColor" stroke-width="1.4" />
+            <circle cx="8" cy="12" r="1.4" stroke="currentColor" stroke-width="1.4" />
+            <circle cx="11.5" cy="12" r="1.4" stroke="currentColor" stroke-width="1.4" />
+          </svg>
+          HW CONTROL &amp; LCD <span class="tab-sub">실물 미러 &amp; 원격 버튼</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="pins">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="4" y="4" width="8" height="8" rx="1" stroke="currentColor" stroke-width="1.4" />
+            <path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          PIN DIAGNOSTICS <span class="tab-sub">전 보드 핀 헬스체크</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="logs">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3 4.5l3 3-3 3M8 11.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          LIVE LOGS <span class="tab-sub">3-STM 시리얼 콘솔</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="looppad">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4" />
+            <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4" />
+            <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4" />
+            <circle cx="11.5" cy="11.5" r="2.5" stroke="currentColor" stroke-width="1.4" />
+          </svg>
+          LOOP PAD <span class="tab-sub">작곡 루프패드</span>
+        </button>
+      </div>
+
+      <div class="ws-meta">
+        <button type="button" class="btn-secondary" id="btn-rescan-ports">COM 재탐색</button>
+        <div class="ws-pill mono" id="ws-pill" data-ws="closed">
+          <span class="status-dot"></span>
+          <span id="ws-status-text">WS CONNECTING</span>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- ==================== TAB 1: STAGE & SYNTH ==================== -->
+      <section class="tab-panel active" id="panel-stage" role="tabpanel">
+        <div class="stage-top-grid">
+          <!-- Left: Orchestra 2D Stage + Play-Along + Oscilloscope -->
+          <div class="panel-card stage-col">
+            <div class="stage-toolbar">
+              <div class="toolbar-group">
+                <span class="toolbar-label">연주</span>
+                <select class="select-ctrl mono" id="play-mode-select" aria-label="연주 모드 선택">
+                  <option value="air_keys" selected>2손 에어건반</option>
+                  <option value="follow_path">실시간 궤적 가이드</option>
+                  <option value="trajectory">1손 2D 궤적</option>
+                </select>
+                <span class="toolbar-label">화음</span>
+                <select class="select-ctrl mono" id="harmony-select" aria-label="화음 모드 선택">
+                  <option value="single" selected>단음 SOLO</option>
+                  <option value="triad">3화음 CHORD</option>
+                  <option value="fifth">5도+옥타브</option>
+                </select>
+                <span class="toolbar-label">음역</span>
+                <select class="select-ctrl mono" id="octave-select" aria-label="음역 옥타브 선택">
+                  <option value="-2">-2 OCT</option>
+                  <option value="-1">-1 OCT</option>
+                  <option value="0" selected>0 OCT</option>
+                  <option value="1">+1 OCT</option>
+                </select>
+                <span class="toolbar-label">음정</span>
+                <select class="select-ctrl mono" id="pitch-snap-select" aria-label="음정 자석 보정 선택">
+                  <option value="c_major" selected>C장조</option>
+                  <option value="pentatonic">펜타토닉</option>
+                  <option value="chromatic">반음계</option>
+                  <option value="free">글라이드</option>
+                </select>
+                <span class="toolbar-label">안정화</span>
+                <select class="select-ctrl mono" id="stabilizer-select" aria-label="트래킹 안정화 강도">
+                  <option value="lock" selected>LOCK</option>
+                  <option value="balanced">BAL</option>
+                  <option value="raw">RAW</option>
+                </select>
+              </div>
+
+              <div class="toolbar-group">
+                <span class="toolbar-label">리듬</span>
+                <select class="select-ctrl mono" id="beat-sync-select" aria-label="리듬 박자 동기화 선택">
+                  <option value="free" selected>FREE</option>
+                  <option value="half">1/2박</option>
+                  <option value="quarter">1/4박</option>
+                  <option value="eighth">1/8박</option>
+                  <option value="sixteenth">1/16박</option>
+                </select>
+                <span class="toolbar-label">비트</span>
+                <select class="select-ctrl mono" id="beat-backing-select" aria-label="비트 반주 선택">
+                  <option value="off" selected>OFF</option>
+                  <option value="click">CLICK</option>
+                  <option value="lofi">LO-FI</option>
+                  <option value="house">HOUSE</option>
+                  <option value="trap">TRAP</option>
+                  <option value="bossa">BOSSA</option>
+                  <option value="breakbeat">BREAKBEAT</option>
+                  <option value="carol_jingle">CAROL JINGLE (4/4)</option>
+                  <option value="carol_waltz">CAROL WALTZ (3/4)</option>
+                </select>
+                <span class="toolbar-label">BPM</span>
+                <select class="select-ctrl mono" id="beat-bpm-select" aria-label="템포 BPM 선택">
+                  <option value="72">72</option>
+                  <option value="84">84</option>
+                  <option value="88">88</option>
+                  <option value="96" selected>96</option>
+                  <option value="108">108</option>
+                  <option value="120">120</option>
+                  <option value="132">132</option>
+                  <option value="140">140</option>
+                </select>
+                <span class="toolbar-label">곡</span>
+                <select class="select-ctrl mono" id="song-select" aria-label="Play-Along 곡 선택">
+                  <option value="free">FREE PLAY</option>
+                  <option value="canon">CANON IN C</option>
+                  <option value="arirang">ARIRANG</option>
+                  <option value="twinkle">TWINKLE STAR</option>
+                </select>
+                <span class="acc-badge mono" id="playalong-acc">ACC --%</span>
+                <button type="button" class="btn-secondary" id="btn-rec">REC</button>
+                <button type="button" class="btn-secondary" id="btn-replay" disabled>REPLAY</button>
+                <button type="button" class="btn-secondary" id="btn-export-rec" disabled>EXPORT</button>
+                <span class="mono panel-hdr-sub" id="rec-count">0F</span>
+              </div>
+            </div>
+
+            <div class="stage-canvas-wrap">
+              <canvas id="stage-canvas" class="stage-canvas"></canvas>
+            </div>
+
+            <div class="scope-strip">
+              <canvas id="scope-canvas" class="scope-canvas"></canvas>
+              <div class="play-kpis mono">
+                <div class="play-kpi">
+                  <span class="play-kpi-label">NOTE</span>
+                  <span class="play-kpi-val accent" id="kpi-note">---</span>
+                </div>
+                <div class="play-kpi">
+                  <span class="play-kpi-label">PITCH</span>
+                  <span class="play-kpi-val" id="kpi-hz">0 Hz</span>
+                </div>
+                <div class="play-kpi">
+                  <span class="play-kpi-label">DIST Z</span>
+                  <span class="play-kpi-val" id="kpi-z">0 mm</span>
+                </div>
+                <div class="play-kpi">
+                  <span class="play-kpi-label">HANDS</span>
+                  <span class="play-kpi-val" id="kpi-hands">0</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: 6 Nano Banana Instrument Cards + Synth Parameters -->
+          <div class="synth-col">
+            <div class="panel-card" style="flex:1; display:flex; flex-direction:column;">
+              <div class="panel-hdr synth-panel-hdr">
+                <span>SYNTH · 30 INST</span>
+                <select class="select-ctrl mono extra-inst-select" id="extra-inst-select" aria-label="전체 30종 악기 선택">
+                  <optgroup label="DRUMS &amp; PERC">
+                    <option value="drum_club">909 CLUB DRUM</option>
+                    <option value="drum_808">808 TRAP KIT</option>
+                    <option value="perc_latin">CONGA PERC</option>
+                  </optgroup>
+                  <optgroup label="CLUB &amp; EDM">
+                    <option value="supersaw">SUPERSAW</option>
+                    <option value="acid303">ACID 303</option>
+                    <option value="house_stab">HOUSE STAB</option>
+                    <option value="pluck_edm">FUTURE PLUCK</option>
+                    <option value="rave_horn">CLUB BRASS</option>
+                    <option value="laserharp">LASER HARP</option>
+                  </optgroup>
+                  <optgroup label="BASS &amp; GROOVE">
+                    <option value="sub808">808 SUB</option>
+                    <option value="reese_bass">REESE BASS</option>
+                    <option value="wobble_bass">DUB WOBBLE</option>
+                    <option value="fm_slap">FM SLAP</option>
+                  </optgroup>
+                  <optgroup label="MELODIC &amp; RETRO">
+                    <option value="handpan" selected>HANDPAN</option>
+                    <option value="pad">AMBIENT PAD</option>
+                    <option value="marimba">MARIMBA</option>
+                    <option value="harp">CONCERT HARP</option>
+                    <option value="piano">GRAND PIANO</option>
+                    <option value="epiano">RHODES EP</option>
+                    <option value="chiptune">8-BIT CHIP</option>
+                    <option value="dist_guitar">ROCK GUITAR</option>
+                    <option value="violin">VIOLIN</option>
+                    <option value="trumpet">TRUMPET</option>
+                    <option value="vocal">VOCAL</option>
+                  </optgroup>
+                  <optgroup label="CAROL &amp; HOLIDAY">
+                    <option value="sleigh_bells">SLEIGH BELLS</option>
+                    <option value="celesta">CELESTA</option>
+                    <option value="music_box">MUSIC BOX</option>
+                    <option value="church_organ">PIPE ORGAN</option>
+                    <option value="tubular_bells">CHURCH BELLS</option>
+                    <option value="warm_strings">CAROL STRINGS</option>
+                  </optgroup>
+                </select>
+                <span class="panel-hdr-sub mono" id="audio-engine-status">READY</span>
+              </div>
+              <div class="inst-grid">
+                <button type="button" class="inst-card active" data-inst="handpan" data-asset="inst-handpan.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <ellipse cx="12" cy="12" rx="9" ry="6" stroke="currentColor" stroke-width="1.5" />
+                    <circle cx="12" cy="12" r="2.2" stroke="currentColor" stroke-width="1.5" />
+                    <circle cx="7" cy="11" r="1" fill="currentColor" />
+                    <circle cx="17" cy="11" r="1" fill="currentColor" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">HANDPAN</span>
+                    <span class="inst-desc">핸드팬 · 수직 타격/바운스</span>
+                  </div>
+                </button>
+
+                <button type="button" class="inst-card" data-inst="pad" data-asset="inst-pad.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M3 16c3-7 6-7 9 0s6 7 9 0M3 10c3-5 6-5 9 0s6 5 9 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">AMBIENT SWELL</span>
+                    <span class="inst-desc">코드 스웰 · 높이 필터 지휘</span>
+                  </div>
+                </button>
+
+                <button type="button" class="inst-card" data-inst="laserharp" data-asset="inst-laserharp.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M4 20h16M6 4v16M10 4v16M14 4v16M18 4v16M4 10h16M4 15h16" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">LASER HARP</span>
+                    <span class="inst-desc">레이저 하프 · 6빔×3층 18음</span>
+                  </div>
+                </button>
+
+                <button type="button" class="inst-card" data-inst="marimba" data-asset="inst-marimba.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="3" y="6" width="3" height="12" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="8" y="7" width="3" height="10" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="13" y="8" width="3" height="8" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="18" y="9" width="3" height="6" rx="1" stroke="currentColor" stroke-width="1.4" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">MARIMBA CHIME</span>
+                    <span class="inst-desc">마림바 차임 · 고속 훑기 글리산도</span>
+                  </div>
+                </button>
+
+                <button type="button" class="inst-card" data-inst="harp" data-asset="inst-harp.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M6 20V5c3 0 6 1.5 9 1.5 1.8 0 3-.5 3-1.5v15H6zM9 7v13M12 7.5v12.5M15 7.5v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">CONCERT HARP</span>
+                    <span class="inst-desc">콘서트 하프 · 상하 방향 스트럼</span>
+                  </div>
+                </button>
+
+                <button type="button" class="inst-card" data-inst="vocal" data-asset="inst-vocal.png">
+                  <span class="inst-scrim"></span>
+                  <svg class="inst-glyph" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <div class="inst-content">
+                    <span class="inst-name">VOCAL</span>
+                    <span class="inst-desc">CHIMERA · 가사 보컬</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="synth-sliders">
+                <div class="slider-row">
+                  <label class="slider-label" for="slider-vol">마스터 볼륨</label>
+                  <input type="range" id="slider-vol" class="slider-input" min="0" max="100" value="72" />
+                  <span class="slider-val mono" id="val-vol">72%</span>
+                </div>
+                <div class="slider-row">
+                  <label class="slider-label" for="slider-vib">비브라토</label>
+                  <input type="range" id="slider-vib" class="slider-input" min="0" max="100" value="35" />
+                  <span class="slider-val mono" id="val-vib">35%</span>
+                </div>
+                <div class="slider-row">
+                  <label class="slider-label" for="slider-rev">콘서트 리버브</label>
+                  <input type="range" id="slider-rev" class="slider-input" min="0" max="100" value="28" />
+                  <span class="slider-val mono" id="val-rev">28%</span>
+                </div>
+              </div>
+
+              <div class="vocal-bar" id="vocal-bar">
+                <div class="vocal-row">
+                  <select class="select-ctrl mono" id="vocal-preset" aria-label="가사 프리셋">
+                    <option value="arirang">아리랑</option>
+                    <option value="twinkle">작은별</option>
+                    <option value="canon">라라 캐논</option>
+                    <option value="english">English</option>
+                  </select>
+                  <select class="select-ctrl mono" id="vocal-mode" aria-label="가사 진행 방식">
+                    <option value="auto_beat" selected>자동박자+손음정</option>
+                    <option value="hand_tap">손터치=다음글자</option>
+                  </select>
+                  <select class="select-ctrl mono" id="vocal-body" aria-label="보컬 음색">
+                    <option value="female" selected>여성</option>
+                    <option value="male">남성</option>
+                    <option value="child">어린이</option>
+                  </select>
+                  <select class="select-ctrl mono" id="vocal-bpm" aria-label="가사 템포">
+                    <option value="72">72 BPM</option>
+                    <option value="92" selected>92 BPM</option>
+                    <option value="116">116 BPM</option>
+                  </select>
+                  <button type="button" class="btn-secondary" id="btn-vocal-reset">처음</button>
+                </div>
+                <div class="vocal-row">
+                  <input type="text" id="vocal-lyrics-input" class="vocal-input" value="아리랑 아리랑 아라리요 아리랑 고개로 넘어간다" placeholder="한글 또는 영어 가사 입력" />
+                </div>
+                <div class="vocal-karaoke mono" id="vocal-karaoke"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Hardware Twin Strip -->
+        <div class="twin-strip">
+          <div class="panel-card">
+            <div class="panel-hdr">
+              <span>STM1 24x8 DOT-MATRIX MIRROR (SPI2 74HC595x4)</span>
+              <span class="panel-hdr-sub mono">3x 8x8 PANELS</span>
+            </div>
+            <div class="twin-canvas-box">
+              <canvas id="dot-canvas" class="twin-canvas"></canvas>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-hdr">
+              <span>STM2-O 6-SERVO WAVE TWIN (50 Hz SG90)</span>
+              <span class="panel-hdr-sub mono">CLAMP [600..2400 us]</span>
+            </div>
+            <div class="twin-canvas-box">
+              <canvas id="servo-canvas" class="twin-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: HW CONTROL & LCD ==================== -->
+      <section class="tab-panel" id="panel-hw" role="tabpanel">
+        <div class="hw-grid" id="hw-deck-grid">
+          <!-- Populated cleanly by app.js for STM1, STM2-I, STM2-O -->
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: PIN DIAGNOSTICS ==================== -->
+      <section class="tab-panel" id="panel-pins" role="tabpanel">
+        <div class="panel-card diag-toolbar">
+          <div class="toolbar-group">
+            <button type="button" class="btn-primary" id="btn-refresh-pins">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.7h-2.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              전체 핀 진단 스코어카드 새로고침
+            </button>
+            <span class="panel-hdr-sub">모든 연결 노드에 !STAT 질의 후 실시간 핀 상태를 갱신합니다.</span>
+          </div>
+
+          <div class="seg-group" id="pin-filter-group" role="group" aria-label="보드 필터">
+            <button type="button" class="seg-btn active" data-board="ALL">ALL</button>
+            <button type="button" class="seg-btn" data-board="STM1">STM1</button>
+            <button type="button" class="seg-btn" data-board="STM2-I">STM2-I</button>
+            <button type="button" class="seg-btn" data-board="STM2-O">STM2-O</button>
+          </div>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi-card ok">
+            <span class="kpi-label">PASS / PROTECTED</span>
+            <span class="kpi-value mono" id="pin-kpi-pass">0</span>
+          </div>
+          <div class="kpi-card warn">
+            <span class="kpi-label">WARN / NO_ECHO / STALE</span>
+            <span class="kpi-value mono" id="pin-kpi-warn">0</span>
+          </div>
+          <div class="kpi-card fault">
+            <span class="kpi-label">FAULT</span>
+            <span class="kpi-value mono" id="pin-kpi-fault">0</span>
+          </div>
+          <div class="kpi-card disc">
+            <span class="kpi-label">DISCONNECTED</span>
+            <span class="kpi-value mono" id="pin-kpi-disc">0</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">TOTAL MONITORED PINS</span>
+            <span class="kpi-value mono" id="pin-kpi-total">0</span>
+          </div>
+        </div>
+
+        <div class="panel-card table-card">
+          <table class="pin-table">
+            <thead>
+              <tr>
+                <th>Board</th>
+                <th>Pin</th>
+                <th>Header</th>
+                <th>Function</th>
+                <th>Electrical Spec</th>
+                <th>Live Value</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="pin-table-body">
+              <!-- Populated by app.js -->
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: LIVE LOGS ==================== -->
+      <section class="tab-panel" id="panel-logs" role="tabpanel">
+        <div class="panel-card log-toolbar">
+          <div class="toolbar-group">
+            <div class="seg-group" id="log-filter-group" role="group" aria-label="로그 보드 필터">
+              <button type="button" class="seg-btn active" data-log-board="ALL">ALL</button>
+              <button type="button" class="seg-btn" data-log-board="stm1">STM1</button>
+              <button type="button" class="seg-btn" data-log-board="stm2_i">STM2-I</button>
+              <button type="button" class="seg-btn" data-log-board="stm2_o">STM2-O</button>
+            </div>
+            <input type="text" id="log-search" class="input-ctrl" placeholder="로그 검색 (예: $MUTE, !BTN, CRC)" />
+            <label class="check-label">
+              <input type="checkbox" id="log-hide-highrate" checked />
+              고속 $PLAY / $STAT 숨기기
+            </label>
+          </div>
+
+          <div class="toolbar-group">
+            <button type="button" class="btn-secondary" id="btn-log-pause">일시정지</button>
+            <button type="button" class="btn-secondary" id="btn-log-clear">지우기</button>
+            <a class="btn-secondary" href="/api/logs/export" download="prism_studio_3node.log" style="text-decoration:none;">
+              .log 내보내기
+            </a>
+          </div>
+        </div>
+
+        <div class="log-console" id="log-console" aria-live="off"></div>
+
+        <form class="panel-card tx-bar" id="tx-form">
+          <select class="select-ctrl mono" id="tx-node" aria-label="전송 대상 노드">
+            <option value="stm1">STM1</option>
+            <option value="stm2_i">STM2-I</option>
+            <option value="stm2_o">STM2-O</option>
+          </select>
+          <input type="text" id="tx-input" class="input-ctrl mono tx-input" placeholder="Raw 명령 입력 (예: !PING, !STAT, !MUTE,1, !BTN,0,S)" autocomplete="off" />
+          <button type="submit" class="btn-primary">전송 (TX)</button>
+        </form>
+      </section>
+
+      <!-- ==================== TAB 5: LOOP PAD ==================== -->
+      <section class="tab-panel" id="panel-looppad" role="tabpanel">
+        <!-- Master Transport, Tempo, Beat & Project I/O Bar -->
+        <div class="panel-card lp-transport-card">
+          <div class="lp-transport-row">
+            <div class="lp-cluster">
+              <button type="button" class="btn-primary lp-transport-btn" id="lp-btn-play-loop">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <polygon points="2,1.5 10.5,6 2,10.5" fill="currentColor" />
+                </svg>
+                PLAY LOOP
+              </button>
+              <button type="button" class="btn-secondary lp-transport-btn" id="lp-btn-play-song">
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <polygon points="1.5,1.5 7.5,6 1.5,10.5" fill="currentColor" />
+                  <rect x="8.5" y="2" width="2" height="8" fill="currentColor" />
+                </svg>
+                PLAY SONG
+              </button>
+              <button type="button" class="btn-secondary lp-transport-btn" id="lp-btn-stop">
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor" />
+                </svg>
+                STOP
+              </button>
+              <div class="lp-clock-pill mono" id="lp-clock-readout">BAR 01 · BEAT 1 · STEP 01</div>
+              <span class="lp-state-badge mono" id="lp-transport-badge" data-mode="stopped">STOPPED</span>
+            </div>
+
+            <div class="lp-cluster">
+              <label class="toolbar-label" for="lp-bpm-slider">BPM</label>
+              <input type="range" id="lp-bpm-slider" class="lp-bpm-slider" min="60" max="160" value="96" aria-label="루프 템포 BPM 슬라이더" />
+              <input type="number" id="lp-bpm-input" class="lp-num-ctrl mono" min="60" max="160" value="96" aria-label="루프 템포 BPM 입력" />
+              <button type="button" class="btn-secondary mono lp-btn-xs" id="lp-btn-tap">TAP</button>
+              <div class="lp-preset-pills" id="lp-bpm-presets" role="group" aria-label="빠른 BPM 프리셋">
+                <button type="button" class="lp-pill-btn mono" data-bpm="72">72</button>
+                <button type="button" class="lp-pill-btn mono" data-bpm="84">84</button>
+                <button type="button" class="lp-pill-btn mono active" data-bpm="96">96</button>
+                <button type="button" class="lp-pill-btn mono" data-bpm="110">110</button>
+                <button type="button" class="lp-pill-btn mono" data-bpm="124">124</button>
+                <button type="button" class="lp-pill-btn mono" data-bpm="140">140</button>
+              </div>
+            </div>
+
+            <div class="lp-cluster">
+              <label class="toolbar-label" for="lp-beat-select">BEAT</label>
+              <select class="select-ctrl mono" id="lp-beat-select" aria-label="마스터 비트 패턴">
+                <option value="off">OFF</option>
+                <option value="click">CLICK</option>
+                <option value="lofi" selected>LO-FI</option>
+                <option value="house">HOUSE</option>
+                <option value="trap">TRAP</option>
+                <option value="bossa">BOSSA</option>
+                <option value="breakbeat">BREAKBEAT</option>
+                <option value="carol_jingle">CAROL JINGLE (4/4)</option>
+                <option value="carol_waltz">CAROL WALTZ (3/4)</option>
+              </select>
+              <select class="select-ctrl mono lp-select-xs" id="lp-timesig-select" aria-label="박자표">
+                <option value="4/4" selected>4/4</option>
+                <option value="3/4">3/4 왈츠</option>
+                <option value="6/8">6/8 캐롤</option>
+              </select>
+              <input type="range" id="lp-beat-vol" class="lp-mini-slider" min="0" max="100" value="75" title="비트 볼륨" aria-label="비트 볼륨" />
+              <span class="mono lp-dim-val" id="lp-beat-vol-val">75%</span>
+            </div>
+          </div>
+
+          <div class="lp-transport-row lp-io-row">
+            <div class="lp-cluster">
+              <label class="toolbar-label" for="lp-project-name">PROJECT</label>
+              <input type="text" id="lp-project-name" class="lp-proj-input" value="PRISM Session 01" maxlength="64" placeholder="프로젝트 이름" />
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-proj-save">SAVE PROJECT</button>
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-proj-load">LOAD PROJECT</button>
+            </div>
+
+            <div class="lp-cluster">
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-export-wav">EXPORT WAV</button>
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-export-midi">EXPORT MIDI</button>
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-export-json">EXPORT JSON</button>
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-import-json">IMPORT JSON</button>
+              <input type="file" id="lp-import-file" accept=".json,application/json" hidden />
+            </div>
+
+            <div class="lp-status-readout mono" id="lp-status-msg">READY · 16-STEP QUANTIZED ENGINE</div>
+          </div>
+        </div>
+
+        <!-- Middle 2-Column Workspace: 6-Slot Loop Rack + Step Grid / Live Pads / AI Companion -->
+        <div class="lp-main-grid">
+          <!-- Left: 6-Track Loop Slot Rack -->
+          <div class="panel-card lp-rack-card">
+            <div class="panel-hdr">
+              <span>6-TRACK LOOP SLOT RACK (4 PLAYER + 2 AI)</span>
+              <div class="lp-hdr-actions">
+                <span class="panel-hdr-sub mono" id="lp-rack-summary">ACTIVE 0/6</span>
+                <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-open-looplib">LOOP LIBRARY</button>
+              </div>
+            </div>
+            <div class="lp-slot-rack" id="lp-slot-rack">
+              <!-- Populated by loop_pad_ui.js -->
+            </div>
+          </div>
+
+          <!-- Right: Step-Grid Editor + Live Ultrasonic/Pad Strip + Real-Time AI Companion -->
+          <div class="lp-right-stack">
+            <div class="panel-card lp-editor-card">
+              <div class="panel-hdr lp-editor-hdr">
+                <div class="lp-cluster">
+                  <span id="lp-editor-title">SLOT 1 · LIVE STAGE</span>
+                  <div class="lp-view-toggle mono" role="group" aria-label="에디터 보기 전환">
+                    <button type="button" class="lp-view-btn active" id="lp-view-stage" data-lp-view="stage">LIVE STAGE</button>
+                    <button type="button" class="lp-view-btn" id="lp-view-grid" data-lp-view="grid">STEP GRID</button>
+                  </div>
+                  <div class="lp-bar-tabs mono" id="lp-bar-tabs" role="tablist" aria-label="마디 선택" hidden></div>
+                </div>
+                <div class="lp-cluster">
+                  <label class="toolbar-label" for="lp-live-rhythm-select">리듬</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-live-rhythm-select" aria-label="루프패드 라이브 리듬 동기화">
+                    <option value="1/1">1/1박</option>
+                    <option value="3/4">3/4박</option>
+                    <option value="1/2">1/2박</option>
+                    <option value="3/8">3/8박</option>
+                    <option value="1/4">1/4박</option>
+                    <option value="3/16">3/16박</option>
+                    <option value="1/8" selected>1/8박</option>
+                    <option value="1/16">1/16박</option>
+                    <option value="free">FREE</option>
+                  </select>
+                  <label class="toolbar-label" for="lp-play-mode">모드</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-play-mode" aria-label="라이브 무대 연주 모드">
+                    <option value="air_keys" selected>에어건반</option>
+                    <option value="trajectory">2D 궤적</option>
+                  </select>
+                  <label class="toolbar-label" for="lp-harmony-select">화음</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-harmony-select" aria-label="루프패드 화음 모드">
+                    <option value="single" selected>단음</option>
+                    <option value="triad">3화음</option>
+                    <option value="fifth">5도</option>
+                  </select>
+                  <label class="toolbar-label" for="lp-scale-select">스케일</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-scale-select" aria-label="루프패드 스케일">
+                    <option value="c_major" selected>C장조</option>
+                    <option value="pentatonic">펜타토닉</option>
+                    <option value="minor">C단조</option>
+                    <option value="a_minor">A단조</option>
+                    <option value="dorian">도리안</option>
+                    <option value="chromatic">반음계</option>
+                  </select>
+                  <label class="toolbar-label" for="lp-octave-select">옥타브</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-octave-select" aria-label="루프패드 기준 옥타브">
+                    <option value="2">C2 (Bass)</option>
+                    <option value="3">C3 (Low)</option>
+                    <option value="4" selected>C4 (Mid)</option>
+                    <option value="5">C5 (High)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Categorized Visual Instrument Selector Strip (30 Instruments) -->
+              <div class="lp-inst-strip mono" id="lp-inst-strip" role="group" aria-label="선택 슬롯 악기 즉시 전환">
+                <div class="lp-cat-tabs" id="lp-inst-cats" role="tablist" aria-label="악기 카테고리">
+                  <button type="button" class="lp-cat-btn" data-lp-cat="drum">DRUM</button>
+                  <button type="button" class="lp-cat-btn" data-lp-cat="club">CLUB</button>
+                  <button type="button" class="lp-cat-btn" data-lp-cat="bass">BASS</button>
+                  <button type="button" class="lp-cat-btn active" data-lp-cat="melodic">MELODIC</button>
+                  <button type="button" class="lp-cat-btn mono" data-lp-cat="carol" data-cat="carol">CAROL</button>
+                </div>
+                <span class="lp-inst-sep" aria-hidden="true"></span>
+                <div class="lp-inst-pills" id="lp-inst-pills">
+                  <!-- Populated dynamically by loop_pad_ui.js for active category -->
+                </div>
+              </div>
+
+              <!-- Default Visible Live 2D Ultrasonic Stage -->
+              <div class="lp-stage-wrap" id="lp-stage-wrap" data-rec-state="IDLE">
+                <canvas id="lp-stage-canvas" class="lp-stage-canvas"></canvas>
+              </div>
+
+              <!-- Step Grid Length, Note Gate & Resize Toolbar (visible in STEP GRID view) -->
+              <div class="lp-grid-toolbar" id="lp-grid-toolbar" hidden>
+                <div class="lp-cluster">
+                  <label class="toolbar-label" for="lp-grid-len-select">스텝길이</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-grid-len-select" aria-label="스텝 그리드 총 스텝 길이">
+                    <option value="" selected>AUTO (마디)</option>
+                    <option value="8">8 스텝</option>
+                    <option value="12">12 스텝</option>
+                    <option value="16">16 스텝</option>
+                    <option value="24">24 스텝</option>
+                    <option value="32">32 스텝</option>
+                    <option value="48">48 스텝</option>
+                    <option value="64">64 스텝</option>
+                  </select>
+                  <label class="toolbar-label" for="lp-note-gate-select">음길이</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-note-gate-select" aria-label="입력 노트 음길이">
+                    <option value="0" selected>AUTO (박자)</option>
+                    <option value="1">1 스텝</option>
+                    <option value="2">2 스텝</option>
+                    <option value="4">4 스텝</option>
+                    <option value="6">6 스텝</option>
+                    <option value="8">8 스텝</option>
+                    <option value="12">12 스텝</option>
+                    <option value="16">16 스텝</option>
+                  </select>
+                </div>
+                <span class="lp-grid-hint mono">하단 모서리 드래그로 높이 조절</span>
+              </div>
+
+              <div class="lp-grid-wrap" id="lp-step-grid" hidden>
+                <!-- 16-Step x 12-Pitch Interactive Matrix populated by loop_pad_ui.js -->
+              </div>
+
+              <!-- Live Ultrasonic Sensor Telemetry + 12 Playable Scale Trigger Pads -->
+              <div class="lp-live-strip">
+                <div class="lp-sensor-bar">
+                  <div class="lp-sensor-info mono">
+                    <span class="status-dot" id="lp-sensor-dot"></span>
+                    <span class="lp-sensor-tag">ULTRASONIC</span>
+                    <strong id="lp-sensor-note">STANDBY</strong>
+                    <span class="lp-sensor-sub" id="lp-sensor-detail">Z --- mm · VEL --%</span>
+                  </div>
+                  <div class="lp-sensor-ribbon" id="lp-sensor-ribbon" title="드래그하여 초음파 센서 거리/음정 시뮬레이션 테스트">
+                    <div class="lp-sensor-ribbon-fill" id="lp-sensor-ribbon-fill"></div>
+                    <span class="lp-sensor-ribbon-label mono">AIR SENSOR TOUCH RIBBON (DRAG X=PITCH / Y=VEL)</span>
+                  </div>
+                  <label class="check-label lp-sensor-check" title="활성화 시 녹음 중 실시간 초음파 손 입력을 양자화 스텝에 자동 기록합니다">
+                    <input type="checkbox" id="lp-sensor-feed" checked />
+                    <span>센서 녹음</span>
+                  </label>
+                </div>
+
+                <div class="lp-pad-row" id="lp-live-pads" role="group" aria-label="12음 스케일 트리거 패드">
+                  <!-- 12 clickable pads + keyboard A..K shortcuts -->
+                </div>
+              </div>
+            </div>
+
+            <!-- Real-Time AI Loop Companion Panel -->
+            <div class="panel-card lp-ai-card">
+              <div class="panel-hdr">
+                <div class="lp-cluster">
+                  <span>REAL-TIME AI COMPANION</span>
+                  <span class="lp-ai-lat mono" id="lp-ai-latency">LOCAL THEORY · READY</span>
+                </div>
+                <button type="button" class="btn-secondary lp-btn-xs mono" id="lp-btn-auto-evolve" aria-pressed="false">
+                  AUTO-EVOLVE: OFF
+                </button>
+              </div>
+
+              <div class="lp-ai-body">
+                <div class="lp-ai-readouts mono">
+                  <div class="lp-ai-kpi">
+                    <span class="lp-ai-k">KEY / SCALE</span>
+                    <strong class="lp-ai-v accent" id="lp-ai-key">C Major</strong>
+                  </div>
+                  <div class="lp-ai-kpi lp-ai-kpi-wide">
+                    <span class="lp-ai-k">INFERRED CHORDS</span>
+                    <strong class="lp-ai-v" id="lp-ai-chords">C -&gt; Am -&gt; F -&gt; G</strong>
+                  </div>
+                  <div class="lp-ai-kpi">
+                    <span class="lp-ai-k">DENSITY</span>
+                    <strong class="lp-ai-v" id="lp-ai-density">0% · OPEN 100%</strong>
+                  </div>
+                </div>
+
+                <div class="lp-ai-controls">
+                  <label class="toolbar-label" for="lp-ai-target">대상</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-ai-target" aria-label="AI 생성 대상 슬롯">
+                    <option value="0">SLOT 1</option>
+                    <option value="1">SLOT 2</option>
+                    <option value="2">SLOT 3</option>
+                    <option value="3">SLOT 4</option>
+                    <option value="4" selected>SLOT 5 (AI 1)</option>
+                    <option value="5">SLOT 6 (AI 2)</option>
+                  </select>
+
+                  <label class="toolbar-label" for="lp-ai-role">역할</label>
+                  <select class="select-ctrl mono lp-select-xs" id="lp-ai-role" aria-label="AI 작곡 역할">
+                    <option value="bass" selected>BASS GROOVE (베이스)</option>
+                    <option value="chords">CHORD COMPING (코드)</option>
+                    <option value="counter_melody">COUNTER MELODY (대위선율)</option>
+                    <option value="arpeggio">ARPEGGIO (아르페지오)</option>
+                    <option value="full_arrange">FULL ARRANGE (2슬롯+송)</option>
+                  </select>
+
+                  <button type="button" class="btn-primary lp-btn-xs" id="lp-btn-ai-gen">AI 루프 생성</button>
+                  <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-ai-full">전체 곡 자동 편곡</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom: Full Song Arranger Timeline -->
+        <div class="panel-card lp-arranger-card">
+          <div class="panel-hdr">
+            <div class="lp-cluster">
+              <span>FULL SONG ARRANGER TIMELINE</span>
+              <div class="lp-sec-presets" id="lp-sec-add-group">
+                <button type="button" class="lp-pill-btn mono" data-sec-preset="Intro">+ INTRO</button>
+                <button type="button" class="lp-pill-btn mono" data-sec-preset="Verse">+ VERSE</button>
+                <button type="button" class="lp-pill-btn mono" data-sec-preset="Chorus">+ CHORUS</button>
+                <button type="button" class="lp-pill-btn mono" data-sec-preset="Bridge">+ BRIDGE</button>
+                <button type="button" class="lp-pill-btn mono" data-sec-preset="Outro">+ OUTRO</button>
+              </div>
+            </div>
+            <span class="lp-song-stats mono" id="lp-song-stats">TOTAL 0 BARS · 00:00</span>
+          </div>
+          <div class="lp-section-list" id="lp-section-list">
+            <!-- Populated by loop_pad_ui.js -->
+          </div>
+        </div>
+
+        <!-- Library Modal Drawer (Loops & Projects) -->
+        <div class="lp-modal-backdrop" id="lp-library-modal" hidden>
+          <div class="panel-card lp-modal-card" role="dialog" aria-modal="true" aria-labelledby="lp-modal-title">
+            <div class="panel-hdr">
+              <span id="lp-modal-title">LIBRARY</span>
+              <button type="button" class="btn-secondary lp-btn-xs" id="lp-btn-modal-close">닫기 (ESC)</button>
+            </div>
+            <div class="lp-modal-subbar" id="lp-modal-subbar"></div>
+            <div class="lp-modal-list" id="lp-modal-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/chimera/chimera-bridge.js"></script>
+  <script src="/prism_catalog.js"></script>
+  <script src="/audio_core.js"></script>
+  <script src="/audio_beats.js"></script>
+  <script src="/audio_synths.js"></script>
+  <script src="/audio_engine.js"></script>
+  <script src="/loop_engine.js"></script>
+  <script src="/stage_canvas.js"></script>
+  <script src="/loop_stage_view.js"></script>
+  <script src="/loop_grid_view.js"></script>
+  <script src="/loop_io_panels.js"></script>
+  <script src="/loop_pad_ui.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -18,3 +18,18 @@
 - **Shell**: `100vh` 3-pane CSS Grid (`272px` Left Signal/Net Navigator | `1fr` Zoom/Pan SVG Stage | `336px` Right Focus Inspector) with `overflow: hidden` on outer shell and explicit local `overflow-y: auto` on side panes (`min-height: 0; min-width: 0`).
 - **Target Viewports**: `1440x900` and `1280x800` (`scrollWidth <= clientWidth`, `0` clipped controls, `0` overlapping labels, verified via `ui_probe.py`).
 - **Focus Interaction**: Hover previews full electrical net + series-resistor companion + connected breadboard 5-pin strip / 25-hole half-rail; click locks focus (`Esc` unlocks); unrelated wires dim to `opacity: 0.10`.
+
+---
+
+## 3. PRISM Studio (PC Control & Virtual Instrument Console)
+- **Visual Direction**: Matches the dark engineering workbench palette with warm brass gold instrument accents (`#f0b429`) and crisp semantic states — strictly zero purple/magenta gradients, zero neon CSS glow blur, zero emoji labels (crisp inline SVG iconography only), and zero external CDN dependencies (100% offline).
+- **Studio Token Palette**:
+  - Surfaces & borders: `--bg-0: #0b0e14`, `--bg-1: #111620`, `--bg-2: #171e2c`, `--border-hairline: #263042`
+  - Primary instrument accent: `--accent-gold: #f0b429`, `--accent-gold-dim: #b4821a`
+  - Semantic states: `--ok: #10b981`, `--warn: #f59e0b`, `--fault: #ef4444`, `--telemetry: #38bdf8`, `--muted: #64748b`
+  - Text hierarchy: `--text-0: #f1f5f9`, `--text-1: #cbd5e1`, `--text-2: #94a3b8`
+- **Typography**: `Pretendard, "SUIT", "Malgun Gothic", Inter, system-ui, sans-serif` with monospace `"JetBrains Mono", Consolas, monospace`, `word-break: keep-all`, and `font-variant-numeric: tabular-nums` on every live numeric readout.
+- **Asset & Fallback Strategy**: Offline Nano Banana PNG stage & instrument artwork under `/assets/` (`orchestra-stage.png`, `inst-theremin.png`, `inst-violin.png`, `inst-piano.png`, `inst-trumpet.png`) loaded conditionally with graceful dark CSS architectural gradient + inline SVG fallbacks so zero broken images or 404 errors occur before assets arrive.
+- **Layout Architecture (`1440x900` & `1280x800`, `0` horizontal overflow)**:
+  - Persistent Top Command Bar: PRISM SVG mark, 3-node VCP status pills (`STM1`, `STM2-I`, `STM2-O`), Audio Routing switch (`PC 사운드 (부저 자동음소거)` vs `STM1 부저 전용`) + STM1-confirmed hardware buzzer badge, Input Source toggle (`LIVE 3-STM32` vs `SIM / MOUSE`), and 1-click `MASTER BIND`.
+  - 4 Focused Workspace Tabs: `STAGE & SYNTH` (2D orchestra trajectory stage, Play-Along conductor guide, recorder/replay, oscilloscope, 4 instrument cards, bottom 24x8 dot-matrix & 6-servo wave twin strip), `HW CONTROL & LCD` (3x 16x2 HD44780 LCD mirrors + 3x4 Short/1.5s Long virtual button decks), `PIN DIAGNOSTICS` (full 3-board pin health scorecard with `5V-FT` and `PA0 PROTECTED` safety markers), and `LIVE LOGS` (3-node filterable serial console + raw command TX bar).

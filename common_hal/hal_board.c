@@ -13,7 +13,7 @@ static hal_tick_1ms_cb_t s_user_1ms_cb = NULL;
 static ui_btn_tracker_t  s_btns[BTN_NUM_COUNT];
 
 /* Non-blocking USART2 TX & RX ring buffers */
-#define LOG_TX_RING_SIZE 512U
+#define LOG_TX_RING_SIZE 1024U
 #define LOG_RX_RING_SIZE 64U
 
 static uint8_t           s_log_tx_ring[LOG_TX_RING_SIZE];
@@ -242,9 +242,29 @@ bool hal_btn_raw_pressed(uint8_t btn_idx)
     return (HAL_GPIO_ReadPin(GPIOC, pin) == GPIO_PIN_RESET);
 }
 
+uint8_t hal_btn_raw_mask(void)
+{
+    uint8_t mask = 0U;
+    uint8_t i;
+    for (i = 0U; i < BTN_NUM_COUNT; ++i) {
+        if (hal_btn_raw_pressed(i)) {
+            mask |= (uint8_t)(1U << i);
+        }
+    }
+    return mask;
+}
+
 bool hal_boot_diag_requested(void)
 {
     return hal_btn_raw_pressed(BTN_IDX_MODE);
+}
+
+void hal_btn_inject(uint8_t btn_idx, ui_btn_event_t evt)
+{
+    if (btn_idx >= BTN_NUM_COUNT) {
+        return;
+    }
+    ui_btn_inject(&s_btns[btn_idx], evt);
 }
 
 ui_btn_event_t hal_btn_pop(uint8_t btn_idx)
@@ -253,6 +273,92 @@ ui_btn_event_t hal_btn_pop(uint8_t btn_idx)
         return UI_BTN_EVT_NONE;
     }
     return ui_btn_pop_event(&s_btns[btn_idx]);
+}
+
+bool hal_cmd_feed_byte(hal_cmd_line_t *ctx, uint8_t byte, char out_line[32], bool *was_line_byte)
+{
+    if (ctx == NULL) {
+        if (was_line_byte != NULL) {
+            *was_line_byte = false;
+        }
+        return false;
+    }
+
+    if (!ctx->active) {
+        if (byte == (uint8_t)'!') {
+            ctx->active = true;
+            ctx->len = 0U;
+            if (was_line_byte != NULL) {
+                *was_line_byte = true;
+            }
+            return false;
+        }
+        if (was_line_byte != NULL) {
+            *was_line_byte = false;
+        }
+        return false;
+    }
+
+    if (was_line_byte != NULL) {
+        *was_line_byte = true;
+    }
+
+    if (byte == (uint8_t)'\r' || byte == (uint8_t)'\n') {
+        bool non_empty;
+        ctx->buf[ctx->len] = '\0';
+        if (out_line != NULL) {
+            memcpy(out_line, ctx->buf, (size_t)ctx->len + 1U);
+            non_empty = (out_line[0] != '\0');
+        } else {
+            non_empty = false;
+        }
+        ctx->active = false;
+        ctx->len = 0U;
+        return non_empty;
+    }
+
+    if (ctx->len < 31U) {
+        ctx->buf[ctx->len++] = (char)byte;
+    } else {
+        ctx->active = false;
+        ctx->len = 0U;
+    }
+    return false;
+}
+
+bool hal_cmd_handle_common(const char *line, const char *node_name, uint32_t now_ms, bool *force_stat_out)
+{
+    if (line == NULL) {
+        return false;
+    }
+
+    if (strncmp(line, "BTN,", 4U) == 0 &&
+        line[4] >= '0' && line[4] <= '3' &&
+        line[5] == ',' &&
+        (line[6] == 'S' || line[6] == 's' || line[6] == 'L' || line[6] == 'l') &&
+        line[7] == '\0') {
+        uint8_t idx = (uint8_t)(line[4] - '0');
+        bool is_long = (line[6] == 'L' || line[6] == 'l');
+        hal_btn_inject(idx, is_long ? UI_BTN_EVT_LONG_PRESS : UI_BTN_EVT_SHORT);
+        hal_log_printf("$ACK,BTN,%u,%c\r\n", (unsigned)idx, is_long ? 'L' : 'S');
+        return true;
+    }
+
+    if (strcmp(line, "PING") == 0) {
+        hal_log_printf("$PONG,%s,ms=%lu\r\n",
+                       (node_name != NULL) ? node_name : "NODE",
+                       (unsigned long)now_ms);
+        return true;
+    }
+
+    if (strcmp(line, "STAT") == 0) {
+        if (force_stat_out != NULL) {
+            *force_stat_out = true;
+        }
+        return true;
+    }
+
+    return false;
 }
 
 void hal_board_on_tim2_period_elapsed(void)
@@ -287,7 +393,7 @@ void hal_log_write(const char *str)
 
 void hal_log_printf(const char *fmt, ...)
 {
-    char buf[160];
+    char buf[256];
     va_list args;
     va_start(args, fmt);
     (void)vsnprintf(buf, sizeof(buf), fmt, args);

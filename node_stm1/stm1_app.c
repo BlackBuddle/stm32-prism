@@ -35,7 +35,7 @@ static ui_lcd_ctx_t      s_lcd;
 static bool              s_diag_mode = false;
 static uint8_t           s_diag_sub = 0U;
 static bool              s_diag_mute = false;
-static bool              s_diag_oct2x = false;
+static uint8_t           s_diag_oct_mul = 1U;
 static uint32_t          s_last_diag_step_ms = 0U;
 static uint32_t          s_last_diag_log_ms = 0U;
 static bool              s_sim_inject = false;
@@ -43,11 +43,24 @@ static bool              s_sim_inject = false;
 static uint32_t          s_last_step_ms = 0U;
 static uint32_t          s_last_hb_ms = 0U;
 static uint32_t          s_last_log_ms = 0U;
+static uint32_t          s_last_play_ms = 0U;
+static uint32_t          s_last_stat_ms = 0U;
+static uint32_t          s_last_exec_us = 0U;
 static uint32_t          s_jingle_start_ms = 0U;
 static bool              s_jingle_active = false;
+static bool              s_song_active = false;
+static bool              s_raw_log = false;
+static bool              s_pc_audio_mute = false;
+static hal_cmd_line_t    s_cmd_line;
+static bool              s_force_stat = false;
+static uint8_t           s_song_idx = 0U;
+static uint32_t          s_song_step_ms = 0U;
 
 #ifndef DOT_FLIP_VERTICAL
 #define DOT_FLIP_VERTICAL 1U
+#endif
+#ifndef DOT_FLIP_HORIZONTAL
+#define DOT_FLIP_HORIZONTAL 1U
 #endif
 
 /* 24x8 Dot-Matrix framebuffer scanned at 3 kHz (125.1 Hz full 3-panel, max 8 LEDs/tick) via TIM5 + SPI2 */
@@ -151,7 +164,10 @@ static void dot_scan_step_isr(void)
         uint8_t bit;
         uint8_t mask = 0U;
         for (bit = 0U; bit < 8U; ++bit) {
-            if ((s_dot_cols[base + bit] & src_mask) != 0U) {
+            uint8_t col_idx = (DOT_FLIP_HORIZONTAL == 1U)
+                                  ? (uint8_t)((DOT_NUM_COLS - 1U) - (base + bit))
+                                  : (uint8_t)(base + bit);
+            if ((s_dot_cols[col_idx] & src_mask) != 0U) {
                 mask |= (uint8_t)(1U << bit);
             }
         }
@@ -249,14 +265,27 @@ static void buzzers_init(void)
     buzzer_timer_init_one(&s_htim4_buz3, BUZ3_TIM, BUZ3_PORT, BUZ3_PIN, BUZ3_AF);
 }
 
-static void buzzer_set_voice(TIM_HandleTypeDef *htim, uint16_t freq_hz)
+static void buzzer_set_voice_duty(TIM_HandleTypeDef *htim, uint16_t freq_hz, uint16_t duty_pm)
 {
-    if (freq_hz < BUZZER_FREQ_MIN_HZ || freq_hz > BUZZER_FREQ_MAX_HZ) {
+    uint32_t arr;
+    uint32_t ccr;
+    uint32_t max_ccr;
+
+    if (s_pc_audio_mute) {
         __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, 0U);
         return;
     }
 
-    uint32_t arr = (BUZZER_TIM_CLK_HZ / (uint32_t)freq_hz);
+    if (freq_hz < BUZZER_FREQ_MIN_HZ || freq_hz > BUZZER_FREQ_MAX_HZ || duty_pm == 0U) {
+        __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, 0U);
+        return;
+    }
+
+    if (duty_pm > 500U) {
+        duty_pm = 500U;
+    }
+
+    arr = (BUZZER_TIM_CLK_HZ / (uint32_t)freq_hz);
     if (arr > 1U) {
         arr -= 1U;
     }
@@ -264,8 +293,16 @@ static void buzzer_set_voice(TIM_HandleTypeDef *htim, uint16_t freq_hz)
         arr = 65535U;
     }
 
+    max_ccr = (arr + 1U) >> 1U;
+    ccr = ((arr + 1U) * (uint32_t)duty_pm) / 1000U;
+    if (ccr < 2U) {
+        ccr = 2U;
+    } else if (ccr > max_ccr) {
+        ccr = max_ccr;
+    }
+
     __HAL_TIM_SET_AUTORELOAD(htim, arr);
-    __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, (arr + 1U) >> 1U);
+    __HAL_TIM_SET_COMPARE(htim, TIM_CHANNEL_1, ccr);
     if (__HAL_TIM_GET_COUNTER(htim) >= arr) {
         __HAL_TIM_SET_COUNTER(htim, 0U);
     }
@@ -273,9 +310,16 @@ static void buzzer_set_voice(TIM_HandleTypeDef *htim, uint16_t freq_hz)
 
 static void buzzers_apply(const uint16_t hz[3])
 {
-    buzzer_set_voice(&s_htim1_buz1, hz[0]);
-    buzzer_set_voice(&s_htim3_buz2, hz[1]);
-    buzzer_set_voice(&s_htim4_buz3, hz[2]);
+    buzzer_set_voice_duty(&s_htim1_buz1, hz[0], 500U);
+    buzzer_set_voice_duty(&s_htim3_buz2, hz[1], 500U);
+    buzzer_set_voice_duty(&s_htim4_buz3, hz[2], 500U);
+}
+
+static void buzzers_apply_expr(const uint16_t hz[3], const uint16_t duty_pm[3])
+{
+    buzzer_set_voice_duty(&s_htim1_buz1, hz[0], duty_pm[0]);
+    buzzer_set_voice_duty(&s_htim3_buz2, hz[1], duty_pm[1]);
+    buzzer_set_voice_duty(&s_htim4_buz3, hz[2], duty_pm[2]);
 }
 
 /* ============================================================================
@@ -457,6 +501,8 @@ void stm1_app_init(void)
         s_latest_raw_mm[i] = CORE_EMPTY_MM;
     }
 
+    cfg.scale_mode = SCALE_MODE_CHROMATIC_GLIDE;
+    cfg.octave_shift = 1; /* Default +1 octave for higher passive buzzer SPL */
     theremin_core_init(&s_core, &cfg);
     dot_spi2_init();
     buzzers_init();
@@ -478,7 +524,7 @@ void stm1_app_init(void)
 
 static uint16_t diag_tone_hz(uint16_t base_hz)
 {
-    uint32_t f = s_diag_oct2x ? ((uint32_t)base_hz * 2U) : (uint32_t)base_hz;
+    uint32_t f = (uint32_t)base_hz * (uint32_t)s_diag_oct_mul;
     if (f > BUZZER_FREQ_MAX_HZ) {
         f = BUZZER_FREQ_MAX_HZ;
     }
@@ -492,7 +538,7 @@ static void diag_enter(uint32_t now_ms)
     s_diag_mode = true;
     s_diag_sub = 0U;
     s_diag_mute = false;
-    s_diag_oct2x = false;
+    s_diag_oct_mul = 1U;
     s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
     s_last_diag_log_ms = now_ms;
     buzzers_apply(zero_hz);
@@ -507,6 +553,122 @@ static void diag_exit(void)
     buzzers_apply(zero_hz);
     memset((void *)s_dot_cols, 0, DOT_NUM_COLS);
     hal_log_printf("$DIAG,STM1,enter=0\r\n");
+}
+
+static void sanitize_lcd16(const char src[16], char dst[17])
+{
+    uint8_t i;
+    for (i = 0U; i < 16U; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 32U || c > 126U || c == (unsigned char)',') {
+            dst[i] = ' ';
+        } else {
+            dst[i] = (char)c;
+        }
+    }
+    dst[16] = '\0';
+}
+
+static void emit_play_frame(uint32_t now_ms)
+{
+    static const char kHex[16] = "0123456789ABCDEF";
+    char dot_hex[DOT_NUM_COLS * 2U + 1U];
+    char note[4] = "---";
+    int x100;
+    int z_mm;
+    uint8_t i;
+
+    if ((uint32_t)(now_ms - s_last_play_ms) < 20U) {
+        return;
+    }
+    s_last_play_ms = now_ms;
+
+    x100 = (s_out.active_hands == 0U) ? -1 : (int)rintf(s_out.hand[0].x_pos * 100.0f);
+    z_mm = (s_out.active_hands == 0U) ? -1 : (int)rintf(s_out.hand[0].d_min_mm);
+
+    if (s_out.note_name[0] != '\0') {
+        for (i = 0U; i < 3U; ++i) {
+            unsigned char nc = (unsigned char)s_out.note_name[i];
+            if (nc < 32U || nc > 126U || nc == (unsigned char)',') {
+                note[i] = ' ';
+            } else {
+                note[i] = (char)nc;
+            }
+        }
+        note[3] = '\0';
+    }
+
+    for (i = 0U; i < DOT_NUM_COLS; ++i) {
+        uint8_t col = s_dot_cols[i];
+        dot_hex[i * 2U]      = kHex[(col >> 4U) & 0x0FU];
+        dot_hex[i * 2U + 1U] = kHex[col & 0x0FU];
+    }
+    dot_hex[DOT_NUM_COLS * 2U] = '\0';
+
+    hal_log_printf("$PLAY,%lu,%u,%d,%d,%u,%u,%u,%u,%.3s,%u,%u,%u,%u,%u,%u,%s\r\n",
+                   (unsigned long)now_ms,
+                   (unsigned)s_out.active_hands,
+                   x100,
+                   z_mm,
+                   (unsigned)s_out.voices_hz[0],
+                   (unsigned)s_out.voices_duty_pm[0],
+                   (unsigned)s_out.voices_duty_pm[1],
+                   (unsigned)s_out.voices_duty_pm[2],
+                   note,
+                   (unsigned)s_latest_raw_mm[0],
+                   (unsigned)s_latest_raw_mm[1],
+                   (unsigned)s_latest_raw_mm[2],
+                   (unsigned)s_latest_raw_mm[3],
+                   (unsigned)s_latest_raw_mm[4],
+                   (unsigned)s_latest_raw_mm[5],
+                   dot_hex);
+}
+
+static void emit_stat1(uint32_t now_ms, uint32_t exec_us)
+{
+    char r0_san[17];
+    char r1_san[17];
+    uint16_t pin_mask;
+
+    if (!s_force_stat && (uint32_t)(now_ms - s_last_stat_ms) < 100U) {
+        return;
+    }
+    s_force_stat = false;
+    s_last_stat_ms = now_ms;
+
+    pin_mask = 0x0001U
+             | 0x0002U
+             | (hal_lcd_nb_is_online() ? 0x0004U : 0U)
+             | 0x0008U
+             | ((s_peer_i.state >= LINK_STATE_LINKED) ? 0x0010U : 0U)
+             | ((s_peer_o.state >= LINK_STATE_LINKED) ? 0x0020U : 0U)
+             | 0x0040U
+             | 0x0080U
+             | 0x0100U
+             | 0x0200U
+             | (s_pc_audio_mute ? 0x0400U : 0U);
+
+    sanitize_lcd16(s_lcd.target[0], r0_san);
+    sanitize_lcd16(s_lcd.target[1], r1_san);
+
+    hal_log_printf("$STAT1,ms=%lu,st=%u,pi=%u,po=%u,sc=%u,wp=%u,oct=%d,diag=%u,mute=%u,lcd=%u,us=%lu,eI=%lu,eO=%lu,btn=%u,pin=%04X,r0=%s,r1=%s\r\n",
+                   (unsigned long)now_ms,
+                   (unsigned)compute_hub_state(),
+                   (unsigned)s_peer_i.state,
+                   (unsigned)s_peer_o.state,
+                   (unsigned)s_core.cfg.scale_mode,
+                   (unsigned)s_core.cfg.wave_preset,
+                   (int)s_core.cfg.octave_shift,
+                   s_diag_mode ? 1U : 0U,
+                   s_pc_audio_mute ? 1U : 0U,
+                   hal_lcd_nb_is_online() ? 1U : 0U,
+                   (unsigned long)exec_us,
+                   (unsigned long)g_link_i.parser.crc_err_count,
+                   (unsigned long)g_link_o.parser.crc_err_count,
+                   (unsigned)hal_btn_raw_mask(),
+                   (unsigned)pin_mask,
+                   r0_san,
+                   r1_san);
 }
 
 static void run_hw_diag(uint32_t now_ms,
@@ -540,7 +702,7 @@ static void run_hw_diag(uint32_t now_ms,
             scale_mode_t next = (scale_mode_t)((s_core.cfg.scale_mode + 1U) % SCALE_MODE_COUNT);
             theremin_core_set_mode(&s_core, next, s_core.cfg.wave_preset, s_core.cfg.octave_shift);
         } else if (s_diag_sub <= 3U) {
-            s_diag_oct2x = !s_diag_oct2x;
+            s_diag_oct_mul = (s_diag_oct_mul >= 8U) ? 1U : (uint8_t)(s_diag_oct_mul * 2U);
         }
     }
     if (evt_ready == UI_BTN_EVT_SHORT) {
@@ -559,9 +721,9 @@ static void run_hw_diag(uint32_t now_ms,
         if (s_diag_mute) {
             detail = (s_diag_sub == 0U) ? "BUZ1 MUTE +DOT  "
                      : ((s_diag_sub == 1U) ? "BUZ2 MUTE +DOT  " : "BUZ3 MUTE +DOT  ");
-        } else if (s_diag_oct2x) {
-            detail = (s_diag_sub == 0U) ? "BUZ1 524Hz+DOT  "
-                     : ((s_diag_sub == 1U) ? "BUZ2 660Hz+DOT  " : "BUZ3 784Hz+DOT  ");
+        } else if (s_diag_oct_mul > 1U) {
+            detail = (s_diag_sub == 0U) ? "BUZ1 HI  +DOT   "
+                     : ((s_diag_sub == 1U) ? "BUZ2 HI  +DOT   " : "BUZ3 HI  +DOT   ");
         } else {
             detail = (s_diag_sub == 0U) ? "BUZ1 262Hz+DOT  "
                      : ((s_diag_sub == 1U) ? "BUZ2 330Hz+DOT  " : "BUZ3 392Hz+DOT  ");
@@ -578,7 +740,7 @@ static void run_hw_diag(uint32_t now_ms,
             memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
         }
         detail = s_diag_mute ? "3-CHORD MUTE+DOT"
-                             : (s_diag_oct2x ? "3-CHORD 2X+DOT  " : "3-CHORD+DOT     ");
+                             : ((s_diag_oct_mul > 1U) ? "3-CHORD HI +DOT " : "3-CHORD+DOT     ");
     } else if (s_diag_sub == 4U) {
         if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
             s_last_diag_step_ms = now_ms;
@@ -611,7 +773,11 @@ static void run_hw_diag(uint32_t now_ms,
         detail = s_diag_mute ? "SIM 2-HAND MUTE " : "SIM 2-HAND DEMO ";
     }
 
-    buzzers_apply(hz);
+    if (s_diag_sub == 5U && !s_diag_mute) {
+        buzzers_apply_expr(s_out.voices_hz, s_out.voices_duty_pm);
+    } else {
+        buzzers_apply(hz);
+    }
 
     if ((uint32_t)(now_ms - s_last_diag_log_ms) >= 200U) {
         s_last_diag_log_ms = now_ms;
@@ -624,15 +790,121 @@ static void run_hw_diag(uint32_t now_ms,
 
     ui_format_diag((uint8_t)NODE_ID_STM1, s_diag_sub, detail, r0, r1);
     hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
+    emit_play_frame(now_ms);
+    emit_stat1(now_ms, 0U);
+}
+
+static void run_song_demo(uint32_t now_ms)
+{
+    typedef struct {
+        uint16_t hz[3];
+        uint16_t dur_ms;
+    } song_step_t;
+
+    /* 3-Voice Canon in C voiced across 3 distinct loud buzzer bands:
+     *   BUZ1: 5th-6th oct bass (659..1047 Hz)
+     *   BUZ2: 6th oct mid harmony (1175..1760 Hz)
+     *   BUZ3: 6th-7th oct resonant lead (1568..3136 Hz)
+     */
+    static const song_step_t kCanonSteps[] = {
+        /* Phrase 1: Lyrical 3-part Canon theme (8 x 420 ms) */
+        { { 1047U, 1319U, 2637U }, 420U }, /* C  */
+        { {  784U, 1175U, 2349U }, 420U }, /* G  */
+        { {  880U, 1319U, 2093U }, 420U }, /* Am */
+        { {  659U, 1568U, 1976U }, 420U }, /* Em */
+        { {  698U, 1397U, 1760U }, 420U }, /* F  */
+        { { 1047U, 1319U, 1568U }, 420U }, /* C  */
+        { {  698U, 1397U, 1760U }, 420U }, /* F  */
+        { {  784U, 1568U, 1976U }, 420U }, /* G  */
+        /* Phrase 2: Sparkling arpeggio variation (16 x 220 ms) */
+        { { 1047U, 1319U, 2093U }, 220U },
+        { { 1047U, 1568U, 2637U }, 220U },
+        { {  784U, 1175U, 2349U }, 220U },
+        { {  784U, 1568U, 1976U }, 220U },
+        { {  880U, 1319U, 2093U }, 220U },
+        { {  880U, 1760U, 2637U }, 220U },
+        { {  659U, 1568U, 1976U }, 220U },
+        { {  659U, 1319U, 2637U }, 220U },
+        { {  698U, 1397U, 2794U }, 220U },
+        { {  698U, 1760U, 2093U }, 220U },
+        { { 1047U, 1319U, 2637U }, 220U },
+        { { 1047U, 1568U, 3136U }, 220U },
+        { {  698U, 1397U, 2794U }, 220U },
+        { {  698U, 1760U, 2637U }, 220U },
+        { {  784U, 1175U, 2349U }, 220U },
+        { {  784U, 1568U, 3136U }, 220U },
+        /* Finale resolved C-major chord */
+        { { 1047U, 1568U, 2093U }, 900U }
+    };
+    static const uint8_t kNumSteps = (uint8_t)(sizeof(kCanonSteps) / sizeof(kCanonSteps[0]));
+    const uint16_t zero_hz[3] = { 0U, 0U, 0U };
+    uint32_t elapsed = (uint32_t)(now_ms - s_song_step_ms);
+    const song_step_t *cur;
+
+    if (s_song_idx >= kNumSteps) {
+        s_song_active = false;
+        buzzers_apply(zero_hz);
+        hal_log_printf("$SONG,done=1\r\n");
+        return;
+    }
+
+    cur = &kCanonSteps[s_song_idx];
+    if (elapsed >= (uint32_t)cur->dur_ms) {
+        s_song_idx++;
+        s_song_step_ms = now_ms;
+        if (s_song_idx >= kNumSteps) {
+            s_song_active = false;
+            buzzers_apply(zero_hz);
+            hal_log_printf("$SONG,done=1\r\n");
+            return;
+        }
+        cur = &kCanonSteps[s_song_idx];
+        elapsed = 0U;
+    }
+
+    /* Crisp 25 ms articulation gap before next note (except finale chord) */
+    if ((s_song_idx + 1U) < kNumSteps && (elapsed + 25U) >= (uint32_t)cur->dur_ms) {
+        buzzers_apply(zero_hz);
+    } else {
+        buzzers_apply(cur->hz);
+    }
+
+    /* Sync 24x8 wave visualizer across Left(BUZ1), Center(BUZ2), Right(BUZ3) at 50 Hz */
+    if ((uint32_t)(now_ms - s_last_step_ms) >= 20U) {
+        float song_mm[CORE_N_CH];
+        uint8_t dot_buf[DOT_NUM_COLS];
+        float b1 = ((float)cur->hz[0] - 600.0f) / 500.0f;
+        float b2 = ((float)cur->hz[1] - 1100.0f) / 700.0f;
+        float b3 = ((float)cur->hz[2] - 1500.0f) / 1700.0f;
+
+        s_last_step_ms = now_ms;
+        if (b1 < 0.1f) { b1 = 0.1f; } else if (b1 > 1.0f) { b1 = 1.0f; }
+        if (b2 < 0.1f) { b2 = 0.1f; } else if (b2 > 1.0f) { b2 = 1.0f; }
+        if (b3 < 0.1f) { b3 = 0.1f; } else if (b3 > 1.0f) { b3 = 1.0f; }
+
+        song_mm[0] = 280.0f - 180.0f * b1;
+        song_mm[1] = 260.0f - 180.0f * b1;
+        song_mm[2] = 280.0f - 180.0f * b2;
+        song_mm[3] = 260.0f - 180.0f * b2;
+        song_mm[4] = 260.0f - 190.0f * b3;
+        song_mm[5] = 280.0f - 190.0f * b3;
+
+        theremin_core_step(&s_core, song_mm, true, &s_out);
+        theremin_render_dot24x8(&s_out, LINK_STATE_BOUND_RUN, now_ms, false, dot_buf);
+        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+    }
+
+    emit_play_frame(now_ms);
+    emit_stat1(now_ms, 0U);
 }
 
 void stm1_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
-    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
-    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
-    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
-    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
+    ui_btn_event_t evt_mode;
+    ui_btn_event_t evt_up;
+    ui_btn_event_t evt_down;
+    ui_btn_event_t evt_ready;
     uint8_t rx_cmd;
     pkt_frame_t retry_f;
     link_state_t hub_state;
@@ -640,36 +912,160 @@ void stm1_app_run(void)
     char r1[17];
 
     while (hal_log_pop_rx_byte(&rx_cmd)) {
-        if (rx_cmd == 'A' || rx_cmd == 'a') {
-            s_dot_all_on = !s_dot_all_on;
-            hal_log_printf("$DOT,all_on=%u\r\n", s_dot_all_on ? 1U : 0U);
-        } else if (rx_cmd == 'D' || rx_cmd == 'd') {
-            if (!s_diag_mode) {
-                diag_enter(now_ms);
-                s_diag_sub = 4U;
-                s_diag_mute = true;
-                hal_log_printf("$DOT,scan_diag=1\r\n");
-            } else {
-                diag_exit();
-                hal_log_printf("$DOT,scan_diag=0\r\n");
+        char line[32];
+        bool was_line_byte = false;
+
+        if (hal_cmd_feed_byte(&s_cmd_line, rx_cmd, line, &was_line_byte)) {
+            if (!hal_cmd_handle_common(line, "STM1", now_ms, &s_force_stat)) {
+                if (strcmp(line, "MUTE,1") == 0) {
+                    uint16_t zero_hz[3] = { 0U, 0U, 0U };
+                    s_pc_audio_mute = true;
+                    buzzers_apply(zero_hz);
+                    hal_log_printf("$MUTE,hw=1\r\n");
+                } else if (strcmp(line, "MUTE,0") == 0) {
+                    s_pc_audio_mute = false;
+                    hal_log_printf("$MUTE,hw=0\r\n");
+                } else if (strcmp(line, "BIND") == 0) {
+                    if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
+                        issue_bind_grant(now_ms);
+                    }
+                } else if (strcmp(line, "SONG,1") == 0) {
+                    if (s_diag_mode) {
+                        diag_exit();
+                    }
+                    s_dot_all_on = false;
+                    s_sim_inject = false;
+                    s_song_active = true;
+                    s_song_idx = 0U;
+                    s_song_step_ms = now_ms;
+                    s_last_step_ms = (uint32_t)(now_ms - 20U);
+                    hal_log_printf("$SONG,start=1\r\n");
+                } else if (strcmp(line, "SONG,0") == 0) {
+                    uint16_t zero_hz[3] = { 0U, 0U, 0U };
+                    s_song_active = false;
+                    buzzers_apply(zero_hz);
+                    hal_log_printf("$SONG,stop=1\r\n");
+                } else if (strcmp(line, "SIM,1") == 0) {
+                    s_sim_inject = true;
+                    hal_log_printf("$SIM,enabled=%u\r\n", 1U);
+                } else if (strcmp(line, "SIM,0") == 0) {
+                    s_sim_inject = false;
+                    hal_log_printf("$SIM,enabled=%u\r\n", 0U);
+                } else if (strcmp(line, "RAW,1") == 0) {
+                    s_raw_log = true;
+                    hal_log_printf("$RAW,enabled=%u\r\n", 1U);
+                } else if (strcmp(line, "RAW,0") == 0) {
+                    s_raw_log = false;
+                    hal_log_printf("$RAW,enabled=%u\r\n", 0U);
+                }
             }
-        } else if (rx_cmd == 'S' || rx_cmd == 's') {
-            s_sim_inject = !s_sim_inject;
-            hal_log_printf("$SIM,enabled=%u\r\n", s_sim_inject ? 1U : 0U);
-        } else if (rx_cmd == 'B' || rx_cmd == 'b') {
-            if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
-                issue_bind_grant(now_ms);
+        } else if (!was_line_byte) {
+            if (rx_cmd == 'A' || rx_cmd == 'a') {
+                s_dot_all_on = !s_dot_all_on;
+                hal_log_printf("$DOT,all_on=%u\r\n", s_dot_all_on ? 1U : 0U);
+            } else if (rx_cmd == 'D' || rx_cmd == 'd') {
+                if (!s_diag_mode) {
+                    diag_enter(now_ms);
+                    s_diag_sub = 4U;
+                    s_diag_mute = true;
+                    hal_log_printf("$DOT,scan_diag=1\r\n");
+                } else {
+                    diag_exit();
+                    hal_log_printf("$DOT,scan_diag=0\r\n");
+                }
+            } else if (rx_cmd == 'S' || rx_cmd == 's') {
+                s_sim_inject = !s_sim_inject;
+                hal_log_printf("$SIM,enabled=%u\r\n", s_sim_inject ? 1U : 0U);
+            } else if (rx_cmd == 'B' || rx_cmd == 'b') {
+                if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
+                    issue_bind_grant(now_ms);
+                }
+            } else if (rx_cmd >= '1' && rx_cmd <= '4') {
+                if (!s_diag_mode) {
+                    diag_enter(now_ms);
+                }
+                s_dot_all_on = false;
+                s_diag_sub = (uint8_t)(rx_cmd - '1');
+                s_diag_mute = false;
+                s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
+                hal_log_printf("$BUZ_TEST,sub=%u,oct=%u\r\n", (unsigned)s_diag_sub, (unsigned)s_diag_oct_mul);
+            } else if (rx_cmd == '5' || rx_cmd == '6' || rx_cmd == '7') {
+                if (!s_diag_mode) {
+                    diag_enter(now_ms);
+                    s_diag_sub = 0U;
+                    s_diag_mute = false;
+                }
+                s_dot_all_on = false;
+                s_diag_oct_mul = (rx_cmd == '5') ? 2U : ((rx_cmd == '6') ? 4U : 8U);
+                s_diag_mute = false;
+                hal_log_printf("$BUZ_TEST,oct=%u\r\n", (unsigned)s_diag_oct_mul);
+            } else if (rx_cmd == 'M' || rx_cmd == 'm') {
+                if (s_diag_mode) {
+                    s_diag_mute = !s_diag_mute;
+                    hal_log_printf("$BUZ_TEST,mute=%u\r\n", s_diag_mute ? 1U : 0U);
+                }
+            } else if (rx_cmd == 'P' || rx_cmd == 'p') {
+                if (!s_song_active) {
+                    if (s_diag_mode) {
+                        diag_exit();
+                    }
+                    s_dot_all_on = false;
+                    s_sim_inject = false;
+                    s_song_active = true;
+                    s_song_idx = 0U;
+                    s_song_step_ms = now_ms;
+                    s_last_step_ms = (uint32_t)(now_ms - 20U);
+                    hal_log_printf("$SONG,start=1\r\n");
+                } else {
+                    uint16_t zero_hz[3] = { 0U, 0U, 0U };
+                    s_song_active = false;
+                    buzzers_apply(zero_hz);
+                    hal_log_printf("$SONG,stop=1\r\n");
+                }
+            } else if (rx_cmd == 'R' || rx_cmd == 'r') {
+                s_raw_log = !s_raw_log;
+                hal_log_printf("$RAW,enabled=%u\r\n", s_raw_log ? 1U : 0U);
+            } else if (rx_cmd == 'Q' || rx_cmd == 'q') {
+                uint16_t zero_hz[3] = { 0U, 0U, 0U };
+                s_pc_audio_mute = true;
+                buzzers_apply(zero_hz);
+                hal_log_printf("$MUTE,hw=1\r\n");
+            } else if (rx_cmd == 'U' || rx_cmd == 'u') {
+                s_pc_audio_mute = false;
+                hal_log_printf("$MUTE,hw=0\r\n");
+            } else if (rx_cmd == '0') {
+                uint16_t zero_hz[3] = { 0U, 0U, 0U };
+                s_dot_all_on = false;
+                s_sim_inject = false;
+                s_song_active = false;
+                s_raw_log = false;
+                buzzers_apply(zero_hz);
+                if (s_diag_mode) {
+                    diag_exit();
+                }
+                hal_log_printf("$BUZ_TEST,stop=1\r\n");
             }
         }
     }
 
+    evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    evt_up    = hal_btn_pop(BTN_IDX_UP);
+    evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    evt_ready = hal_btn_pop(BTN_IDX_READY);
+
     if (!s_diag_mode && evt_up == UI_BTN_EVT_LONG_PRESS) {
+        s_song_active = false;
         diag_enter(now_ms);
         return;
     }
 
     if (s_diag_mode) {
         run_hw_diag(now_ms, evt_mode, evt_up, evt_down, evt_ready);
+        return;
+    }
+
+    if (s_song_active) {
+        run_song_demo(now_ms);
         return;
     }
 
@@ -769,10 +1165,10 @@ void stm1_app_run(void)
             if (s_jingle_active) {
                 buzzers_apply(jhz);
             } else {
-                buzzers_apply(s_out.voices_hz);
+                buzzers_apply_expr(s_out.voices_hz, s_out.voices_duty_pm);
             }
         } else {
-            buzzers_apply(s_out.voices_hz);
+            buzzers_apply_expr(s_out.voices_hz, s_out.voices_duty_pm);
         }
 
         theremin_render_dot24x8(&s_out,
@@ -799,19 +1195,31 @@ void stm1_app_run(void)
         }
 
         /* 10 Hz CSV Experiment Telemetry on USART2 */
+        s_last_exec_us = hal_cycles_to_us(hal_cycles_now() - cyc_start);
         if ((uint32_t)(now_ms - s_last_log_ms) >= 100U) {
-            uint32_t exec_us = hal_cycles_to_us(hal_cycles_now() - cyc_start);
             s_last_log_ms = now_ms;
             hal_log_printf("$EXP,ms=%lu,st=%u,us=%lu,h=%u,bin=%d,s0=%u,s5=%u,errI=%lu,errO=%lu\r\n",
                            (unsigned long)now_ms,
                            (unsigned)hub_state,
-                           (unsigned long)exec_us,
+                           (unsigned long)s_last_exec_us,
                            (unsigned)s_out.active_hands,
                            (int)s_out.lead_bin,
                            (unsigned)s_out.servo_u16[0],
                            (unsigned)s_out.servo_u16[5],
                            (unsigned long)g_link_i.parser.crc_err_count,
                            (unsigned long)g_link_o.parser.crc_err_count);
+            if (s_raw_log) {
+                int32_t x10 = (s_out.active_hands >= 1U) ? (int32_t)rintf(s_out.hand[0].x_pos * 10.0f) : -1;
+                int32_t zmm = (s_out.active_hands >= 1U) ? (int32_t)rintf(s_out.hand[0].d_min_mm) : -1;
+                hal_log_printf("$RAW,d=%u,%u,%u,%u,%u,%u,x10=%d,z=%d,hz=%u,du=%u,%u,%u\r\n",
+                               (unsigned)s_latest_raw_mm[0], (unsigned)s_latest_raw_mm[1],
+                               (unsigned)s_latest_raw_mm[2], (unsigned)s_latest_raw_mm[3],
+                               (unsigned)s_latest_raw_mm[4], (unsigned)s_latest_raw_mm[5],
+                               (int)x10, (int)zmm, (unsigned)s_out.voices_hz[0],
+                               (unsigned)s_out.voices_duty_pm[0],
+                               (unsigned)s_out.voices_duty_pm[1],
+                               (unsigned)s_out.voices_duty_pm[2]);
+            }
         }
     }
 
@@ -828,4 +1236,7 @@ void stm1_app_run(void)
                        r0, r1);
         hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
     }
+
+    emit_play_frame(now_ms);
+    emit_stat1(now_ms, s_last_exec_us);
 }

@@ -34,6 +34,9 @@ static uint8_t           s_diag_pattern = 0U; /* 0=ALL-WAVE, 1=ALL-MID, 2=MANUAL
 static uint8_t           s_diag_sel_ch = 0U;  /* 0..5 */
 static uint16_t          s_diag_manual_us[SERVO_NUM_CHANNELS];
 static uint32_t          s_last_diag_log_ms = 0U;
+static hal_cmd_line_t    s_cmd_line;
+static bool              s_force_stat = false;
+static uint32_t          s_last_stat_ms = 0U;
 
 static TIM_HandleTypeDef *srv_htim(uint8_t idx)
 {
@@ -161,7 +164,9 @@ static void apply_slew_step_20ms(bool armed)
         uint16_t tgt = armed ? clamp_servo_u16(s_target_us[i]) : SERVO_PULSE_MID_US;
         int32_t diff = (int32_t)tgt - (int32_t)s_current_us[i];
 
-        if (diff > (int32_t)SERVO_MAX_SLEW_US_PER_20MS) {
+        if (armed && diff > -18 && diff < 18) {
+            diff = 0;
+        } else if (diff > (int32_t)SERVO_MAX_SLEW_US_PER_20MS) {
             diff = (int32_t)SERVO_MAX_SLEW_US_PER_20MS;
         } else if (diff < -(int32_t)SERVO_MAX_SLEW_US_PER_20MS) {
             diff = -(int32_t)SERVO_MAX_SLEW_US_PER_20MS;
@@ -253,17 +258,45 @@ static void diag_exit(void)
     hal_log_printf("$DIAG,STM2-O,enter=0\r\n");
 }
 
+static void sanitize_lcd16(const char src[16], char dst[17])
+{
+    uint8_t i;
+    for (i = 0U; i < 16U; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 32U || c > 126U || c == (unsigned char)',') {
+            dst[i] = ' ';
+        } else {
+            dst[i] = (char)c;
+        }
+    }
+    dst[16] = '\0';
+}
+
 void stm2_o_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
-    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
-    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
-    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
-    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
+    ui_btn_event_t evt_mode;
+    ui_btn_event_t evt_up;
+    ui_btn_event_t evt_down;
+    ui_btn_event_t evt_ready;
+    uint8_t rx_cmd;
     pkt_frame_t f;
     pkt_frame_t retry_f;
     char r0[17];
     char r1[17];
+
+    while (hal_log_pop_rx_byte(&rx_cmd)) {
+        char line[32];
+        bool was_line_byte = false;
+        if (hal_cmd_feed_byte(&s_cmd_line, rx_cmd, line, &was_line_byte)) {
+            (void)hal_cmd_handle_common(line, "STM2-O", now_ms, &s_force_stat);
+        }
+    }
+
+    evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    evt_up    = hal_btn_pop(BTN_IDX_UP);
+    evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    evt_ready = hal_btn_pop(BTN_IDX_READY);
 
     /* 1. Poll Hub UART1 DMA RX (crossed to STM1 USART6) */
     while (hal_uart_link_poll_frame(&g_link_hub, &f)) {
@@ -442,4 +475,51 @@ void stm2_o_app_run(void)
         ui_format_stm2_o(s_peer_hub.state, s_wave_preset, s_current_us, r0, r1);
     }
     hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
+
+    if (s_force_stat || (uint32_t)(now_ms - s_last_stat_ms) >= 100U) {
+        char r0_san[17];
+        char r1_san[17];
+        uint8_t soft_mask = 0U;
+        uint16_t pin_mask = 0U;
+        uint8_t i;
+
+        s_force_stat = false;
+        s_last_stat_ms = now_ms;
+
+        for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
+            if (s_pwm_started[i]) {
+                soft_mask |= (uint8_t)(1U << i);
+            }
+            if (s_current_us[i] >= SERVO_PULSE_MIN_US && s_current_us[i] <= SERVO_PULSE_MAX_US) {
+                pin_mask |= (uint16_t)(1U << i);
+            }
+        }
+        pin_mask |= ((s_peer_hub.state >= LINK_STATE_LINKED) ? 0x0040U : 0U)
+                  | (hal_lcd_nb_is_online() ? 0x0080U : 0U)
+                  | 0x0100U
+                  | 0x0200U
+                  | 0x0400U;
+
+        sanitize_lcd16(s_lcd.target[0], r0_san);
+        sanitize_lcd16(s_lcd.target[1], r1_san);
+
+        hal_log_printf("$STATO,ms=%lu,st=%u,wp=%u,diag=%u,soft=%02X,lcd=%u,err=%lu,btn=%u,pin=%04X,s=%u,%u,%u,%u,%u,%u,r0=%s,r1=%s\r\n",
+                       (unsigned long)now_ms,
+                       (unsigned)s_peer_hub.state,
+                       (unsigned)s_wave_preset,
+                       s_diag_mode ? 1U : 0U,
+                       (unsigned)soft_mask,
+                       hal_lcd_nb_is_online() ? 1U : 0U,
+                       (unsigned long)g_link_hub.parser.crc_err_count,
+                       (unsigned)hal_btn_raw_mask(),
+                       (unsigned)pin_mask,
+                       (unsigned)s_current_us[0],
+                       (unsigned)s_current_us[1],
+                       (unsigned)s_current_us[2],
+                       (unsigned)s_current_us[3],
+                       (unsigned)s_current_us[4],
+                       (unsigned)s_current_us[5],
+                       r0_san,
+                       r1_san);
+    }
 }
