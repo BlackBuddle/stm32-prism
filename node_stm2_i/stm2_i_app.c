@@ -1,5 +1,6 @@
 #include "stm2_i_app.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "hal_board.h"
@@ -40,6 +41,8 @@ static uint16_t        s_ceiling_mm = 550U;
 
 static ui_lcd_ctx_t    s_lcd;
 static bool            s_diag_mode = false;
+static uint8_t         s_diag_ch_view = 0U;   /* 0=ALL 6ch, 1..6=CH1..CH6 */
+static uint8_t         s_diag_last_ch = 1U;
 static uint32_t        s_last_diag_log_ms = 0U;
 
 /* Anti-aliasing 3-slot TDM pairs: maximally separated (24-30 cm apart) */
@@ -316,9 +319,29 @@ void stm2_i_app_init(void)
                    hal_lcd_nb_is_online() ? 1U : 0U);
 }
 
+static void diag_enter(uint32_t now_ms)
+{
+    s_diag_mode = true;
+    s_cal_active = false;
+    s_diag_ch_view = 0U;
+    s_diag_last_ch = 1U;
+    s_last_diag_log_ms = now_ms;
+    hal_log_printf("$DIAG,STM2-I,enter=1\r\n");
+}
+
+static void diag_exit(void)
+{
+    s_diag_mode = false;
+    hal_log_printf("$DIAG,STM2-I,enter=0\r\n");
+}
+
 void stm2_i_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
+    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
+    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
     pkt_frame_t f;
     pkt_frame_t retry_f;
     uint16_t dist_snapshot[US_NUM_CHANNELS];
@@ -377,19 +400,47 @@ void stm2_i_app_run(void)
         hal_led_toggle();
     }
 
-    /* 3. Buttons: PC13 READY toggle, PC10 1.5s Auto-Ceiling CAL */
-    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_SHORT) {
+    /* 3. Buttons: BTN_UP 1.5s DIAG toggle, normal READY/CAL, DIAG channel focus */
+    if (evt_up == UI_BTN_EVT_LONG_PRESS) {
         if (s_diag_mode) {
-            s_diag_mode = false;
+            diag_exit();
         } else {
+            diag_enter(now_ms);
+        }
+    } else if (s_diag_mode) {
+        if (evt_ready == UI_BTN_EVT_SHORT) {
+            diag_exit();
+        } else {
+            if (evt_mode == UI_BTN_EVT_SHORT) {
+                s_diag_ch_view = (s_diag_ch_view == 0U) ? s_diag_last_ch : 0U;
+            }
+            if (evt_up == UI_BTN_EVT_SHORT) {
+                if (s_diag_ch_view == 0U || s_diag_ch_view >= US_NUM_CHANNELS) {
+                    s_diag_ch_view = 1U;
+                } else {
+                    s_diag_ch_view++;
+                }
+                s_diag_last_ch = s_diag_ch_view;
+            }
+            if (evt_down == UI_BTN_EVT_SHORT) {
+                if (s_diag_ch_view <= 1U || s_diag_ch_view > US_NUM_CHANNELS) {
+                    s_diag_ch_view = (uint8_t)US_NUM_CHANNELS;
+                } else {
+                    s_diag_ch_view--;
+                }
+                s_diag_last_ch = s_diag_ch_view;
+            }
+        }
+    } else {
+        if (evt_ready == UI_BTN_EVT_SHORT) {
             link_peer_set_local_ready(&s_peer_hub, !s_peer_hub.local_ready);
             send_ready_ind(now_ms);
         }
-    }
-    if (hal_btn_pop(BTN_IDX_MODE) == UI_BTN_EVT_LONG_PRESS) {
-        s_cal_active = true;
-        s_cal_start_ms = now_ms;
-        s_cal_min_mm = PKT_SENSOR_EMPTY_MM;
+        if (evt_mode == UI_BTN_EVT_LONG_PRESS) {
+            s_cal_active = true;
+            s_cal_start_ms = now_ms;
+            s_cal_min_mm = PKT_SENSOR_EMPTY_MM;
+        }
     }
 
     /* 4. 18 ms Anti-Aliasing 3-Slot TDM Scheduler + Echo-Busy Interlock */
@@ -441,13 +492,25 @@ void stm2_i_app_run(void)
         if ((uint32_t)(now_ms - s_last_diag_log_ms) >= 200U) {
             s_last_diag_log_ms = now_ms;
             hal_led_toggle();
-            hal_log_printf("$DIAG_I,%u,%u,%u,%u,%u,%u\r\n",
+            hal_log_printf("$DIAG_I,%u,%u,%u,%u,%u,%u,view=%u\r\n",
                            (unsigned)dist_snapshot[0], (unsigned)dist_snapshot[1],
                            (unsigned)dist_snapshot[2], (unsigned)dist_snapshot[3],
-                           (unsigned)dist_snapshot[4], (unsigned)dist_snapshot[5]);
+                           (unsigned)dist_snapshot[4], (unsigned)dist_snapshot[5],
+                           (unsigned)s_diag_ch_view);
         }
-        ui_format_stm2_i(LINK_STATE_BOOT, false, s_scan_hz, 0U, dist_snapshot, r0, r1);
-        r0[0] = 'D';
+        if (s_diag_ch_view == 0U) {
+            ui_format_stm2_i(LINK_STATE_BOOT, false, s_scan_hz, 0U, dist_snapshot, r0, r1);
+            r0[0] = 'D';
+        } else {
+            char detail[17];
+            uint8_t ch_num = (s_diag_ch_view <= US_NUM_CHANNELS) ? s_diag_ch_view : 1U;
+            uint16_t d = dist_snapshot[ch_num - 1U];
+            uint16_t d_disp = (d > 999U) ? 999U : d;
+            const char *st = (d >= PKT_SENSOR_EMPTY_MM) ? "EMPTY" : "OK";
+            (void)snprintf(detail, sizeof(detail), "CH%u:%3umm %s",
+                           (unsigned)ch_num, (unsigned)d_disp, st);
+            ui_format_diag((uint8_t)NODE_ID_STM2_I, ch_num, detail, r0, r1);
+        }
     } else {
         ui_format_stm2_i(s_peer_hub.state, s_cal_active, s_scan_hz,
                          (uint8_t)(g_link_hub.parser.crc_err_count & 0xFFU),

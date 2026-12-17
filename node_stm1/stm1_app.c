@@ -34,6 +34,10 @@ static bool              s_have_sensor_frame = false;
 static ui_lcd_ctx_t      s_lcd;
 static bool              s_diag_mode = false;
 static uint8_t           s_diag_sub = 0U;
+static bool              s_diag_mute = false;
+static bool              s_diag_oct2x = false;
+static uint32_t          s_last_diag_step_ms = 0U;
+static uint32_t          s_last_diag_log_ms = 0U;
 static bool              s_sim_inject = false;
 
 static uint32_t          s_last_step_ms = 0U;
@@ -45,6 +49,8 @@ static bool              s_jingle_active = false;
 /* 24x8 Dot-Matrix framebuffer scanned at 1 kHz inside TIM2 ISR via direct CMSIS SPI2 */
 static volatile uint8_t  s_dot_cols[DOT_NUM_COLS];
 static volatile uint8_t  s_dot_scan_row = 0U;
+static volatile bool     s_dot_all_on = false;
+static volatile uint8_t  s_dot_all_on_panel = 0U;
 
 /* ============================================================================
  * 1. Direct CMSIS SPI2 (PB13 SCK, PB15 MOSI, PB12 STCP) -> 74HC595 x 4
@@ -109,9 +115,17 @@ void stm1_on_1ms_tick(uint32_t tick_ms)
 
     (void)tick_ms;
 
-    for (c = 0U; c < DOT_NUM_COLS; ++c) {
-        if ((s_dot_cols[c] & row_mask) != 0U) {
-            col_bytes[c >> 3U] |= (uint8_t)(1U << (c & 7U));
+    if (s_dot_all_on) {
+        /* 1-panel-at-a-time time-multiplexed All-ON (max 8 LEDs/row -> 74HC595 safe, 41.7 Hz) */
+        col_bytes[s_dot_all_on_panel] = 0xFFU;
+        if (row == 7U) {
+            s_dot_all_on_panel = (uint8_t)((s_dot_all_on_panel + 1U) % 3U);
+        }
+    } else {
+        for (c = 0U; c < DOT_NUM_COLS; ++c) {
+            if ((s_dot_cols[c] & row_mask) != 0U) {
+                col_bytes[c >> 3U] |= (uint8_t)(1U << (c & 7U));
+            }
         }
     }
 
@@ -412,53 +426,192 @@ void stm1_app_init(void)
                    hal_lcd_nb_is_online() ? 1U : 0U);
 }
 
-static void run_hw_diag(uint32_t now_ms)
+static uint16_t diag_tone_hz(uint16_t base_hz)
+{
+    uint32_t f = s_diag_oct2x ? ((uint32_t)base_hz * 2U) : (uint32_t)base_hz;
+    if (f > BUZZER_FREQ_MAX_HZ) {
+        f = BUZZER_FREQ_MAX_HZ;
+    }
+    return (uint16_t)f;
+}
+
+static void diag_enter(uint32_t now_ms)
+{
+    uint16_t zero_hz[3] = { 0U, 0U, 0U };
+
+    s_diag_mode = true;
+    s_diag_sub = 0U;
+    s_diag_mute = false;
+    s_diag_oct2x = false;
+    s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
+    s_last_diag_log_ms = now_ms;
+    buzzers_apply(zero_hz);
+    hal_log_printf("$DIAG,STM1,enter=1\r\n");
+}
+
+static void diag_exit(void)
+{
+    uint16_t zero_hz[3] = { 0U, 0U, 0U };
+
+    s_diag_mode = false;
+    buzzers_apply(zero_hz);
+    memset((void *)s_dot_cols, 0, DOT_NUM_COLS);
+    hal_log_printf("$DIAG,STM1,enter=0\r\n");
+}
+
+static void run_hw_diag(uint32_t now_ms,
+                        ui_btn_event_t evt_mode,
+                        ui_btn_event_t evt_up,
+                        ui_btn_event_t evt_down,
+                        ui_btn_event_t evt_ready)
 {
     static const uint16_t kDiagNotes[3] = { 262U, 330U, 392U };
     uint16_t hz[3] = { 0U, 0U, 0U };
     uint8_t dot_buf[DOT_NUM_COLS];
+    const char *detail = "BUZ1 262Hz+DOT  ";
     char r0[17];
     char r1[17];
 
-    if (hal_btn_pop(BTN_IDX_UP) == UI_BTN_EVT_SHORT) {
-        s_diag_sub = (uint8_t)((s_diag_sub + 1U) % 4U);
-    }
-    if (hal_btn_pop(BTN_IDX_DOWN) == UI_BTN_EVT_SHORT) {
-        s_diag_sub = (uint8_t)((s_diag_sub + 3U) % 4U);
-    }
-    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_LONG_PRESS) {
-        s_diag_mode = false;
-        buzzers_apply(hz);
+    if (evt_up == UI_BTN_EVT_LONG_PRESS || evt_ready == UI_BTN_EVT_LONG_PRESS) {
+        diag_exit();
         return;
     }
 
-    if (s_diag_sub < 3U) {
-        hz[s_diag_sub] = kDiagNotes[s_diag_sub];
-    } else {
-        hz[0] = 262U; hz[1] = 330U; hz[2] = 392U;
+    if (evt_up == UI_BTN_EVT_SHORT) {
+        s_diag_sub = (uint8_t)((s_diag_sub + 1U) % 6U);
     }
+    if (evt_down == UI_BTN_EVT_SHORT) {
+        s_diag_sub = (uint8_t)((s_diag_sub + 5U) % 6U);
+    }
+    if (evt_mode == UI_BTN_EVT_SHORT) {
+        if (s_diag_sub == 5U) {
+            scale_mode_t next = (scale_mode_t)((s_core.cfg.scale_mode + 1U) % SCALE_MODE_COUNT);
+            theremin_core_set_mode(&s_core, next, s_core.cfg.wave_preset, s_core.cfg.octave_shift);
+        } else if (s_diag_sub <= 3U) {
+            s_diag_oct2x = !s_diag_oct2x;
+        }
+    }
+    if (evt_ready == UI_BTN_EVT_SHORT) {
+        s_diag_mute = !s_diag_mute;
+    }
+
+    if (s_diag_sub < 3U) {
+        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
+        if (!s_diag_mute) {
+            hz[s_diag_sub] = diag_tone_hz(kDiagNotes[s_diag_sub]);
+        }
+        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        if (s_diag_mute) {
+            detail = (s_diag_sub == 0U) ? "BUZ1 MUTE +DOT  "
+                     : ((s_diag_sub == 1U) ? "BUZ2 MUTE +DOT  " : "BUZ3 MUTE +DOT  ");
+        } else if (s_diag_oct2x) {
+            detail = (s_diag_sub == 0U) ? "BUZ1 524Hz+DOT  "
+                     : ((s_diag_sub == 1U) ? "BUZ2 660Hz+DOT  " : "BUZ3 784Hz+DOT  ");
+        } else {
+            detail = (s_diag_sub == 0U) ? "BUZ1 262Hz+DOT  "
+                     : ((s_diag_sub == 1U) ? "BUZ2 330Hz+DOT  " : "BUZ3 392Hz+DOT  ");
+        }
+    } else if (s_diag_sub == 3U) {
+        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
+        if (!s_diag_mute) {
+            hz[0] = diag_tone_hz(kDiagNotes[0]);
+            hz[1] = diag_tone_hz(kDiagNotes[1]);
+            hz[2] = diag_tone_hz(kDiagNotes[2]);
+        }
+        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        detail = s_diag_mute ? "3-CHORD MUTE+DOT"
+                             : (s_diag_oct2x ? "3-CHORD 2X+DOT  " : "3-CHORD+DOT     ");
+    } else if (s_diag_sub == 4U) {
+        s_last_diag_step_ms = (uint32_t)(now_ms - 20U);
+        theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
+        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        detail = "DOT-ONLY (MUTE) ";
+    } else {
+        if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
+            float sim_mm[CORE_N_CH];
+            float phase = (float)(now_ms % 4000U) * (6.283185f / 4000.0f);
+            uint32_t i;
+
+            s_last_diag_step_ms = now_ms;
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                sim_mm[i] = CORE_EMPTY_MM;
+            }
+            sim_mm[1] = 200.0f + 60.0f * sinf(phase);
+            sim_mm[4] = 240.0f - 60.0f * sinf(phase);
+
+            theremin_core_step(&s_core, sim_mm, true, &s_out);
+            theremin_render_dot24x8(&s_out, LINK_STATE_BOUND_RUN, now_ms, false, dot_buf);
+            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        }
+        if (!s_diag_mute) {
+            hz[0] = s_out.voices_hz[0];
+            hz[1] = s_out.voices_hz[1];
+            hz[2] = s_out.voices_hz[2];
+        }
+        detail = s_diag_mute ? "SIM 2-HAND MUTE " : "SIM 2-HAND DEMO ";
+    }
+
     buzzers_apply(hz);
 
-    theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-    memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+    if ((uint32_t)(now_ms - s_last_diag_log_ms) >= 200U) {
+        s_last_diag_log_ms = now_ms;
+        hal_led_toggle();
+        hal_log_printf("$DIAG_1,sub=%u,mute=%u,hz=%u,%u,%u\r\n",
+                       (unsigned)s_diag_sub,
+                       s_diag_mute ? 1U : 0U,
+                       (unsigned)hz[0], (unsigned)hz[1], (unsigned)hz[2]);
+    }
 
-    ui_format_diag((uint8_t)NODE_ID_STM1, s_diag_sub,
-                   (s_diag_sub < 3U) ? "BUZ+DOT SWEEP   " : "3-VOICE CHORD   ",
-                   r0, r1);
+    ui_format_diag((uint8_t)NODE_ID_STM1, s_diag_sub, detail, r0, r1);
     hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
 }
 
 void stm1_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
+    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
+    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
     uint8_t rx_cmd;
     pkt_frame_t retry_f;
     link_state_t hub_state;
     char r0[17];
     char r1[17];
 
+    while (hal_log_pop_rx_byte(&rx_cmd)) {
+        if (rx_cmd == 'A' || rx_cmd == 'a') {
+            s_dot_all_on = !s_dot_all_on;
+            hal_log_printf("$DOT,all_on=%u\r\n", s_dot_all_on ? 1U : 0U);
+        } else if (rx_cmd == 'D' || rx_cmd == 'd') {
+            if (!s_diag_mode) {
+                diag_enter(now_ms);
+                s_diag_sub = 4U;
+                s_diag_mute = true;
+                hal_log_printf("$DOT,scan_diag=1\r\n");
+            } else {
+                diag_exit();
+                hal_log_printf("$DOT,scan_diag=0\r\n");
+            }
+        } else if (rx_cmd == 'S' || rx_cmd == 's') {
+            s_sim_inject = !s_sim_inject;
+            hal_log_printf("$SIM,enabled=%u\r\n", s_sim_inject ? 1U : 0U);
+        } else if (rx_cmd == 'B' || rx_cmd == 'b') {
+            if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
+                issue_bind_grant(now_ms);
+            }
+        }
+    }
+
+    if (!s_diag_mode && evt_up == UI_BTN_EVT_LONG_PRESS) {
+        diag_enter(now_ms);
+        return;
+    }
+
     if (s_diag_mode) {
-        run_hw_diag(now_ms);
+        run_hw_diag(now_ms, evt_mode, evt_up, evt_down, evt_ready);
         return;
     }
 
@@ -493,37 +646,28 @@ void stm1_app_run(void)
     }
 
     /* 5. Buttons & PC Serial Commands */
-    if (hal_btn_pop(BTN_IDX_MODE) == UI_BTN_EVT_SHORT) {
+    if (evt_mode == UI_BTN_EVT_SHORT) {
         scale_mode_t next = (scale_mode_t)((s_core.cfg.scale_mode + 1U) % SCALE_MODE_COUNT);
         theremin_core_set_mode(&s_core, next, s_core.cfg.wave_preset, s_core.cfg.octave_shift);
         broadcast_mode_sync(now_ms);
     }
-    if (hal_btn_pop(BTN_IDX_UP) == UI_BTN_EVT_SHORT) {
+    if (evt_up == UI_BTN_EVT_SHORT) {
         wave_preset_t next = (wave_preset_t)((s_core.cfg.wave_preset + 1U) % WAVE_PRESET_COUNT);
         theremin_core_set_mode(&s_core, s_core.cfg.scale_mode, next, s_core.cfg.octave_shift);
         broadcast_mode_sync(now_ms);
     }
-    if (hal_btn_pop(BTN_IDX_DOWN) == UI_BTN_EVT_SHORT) {
+    if (evt_down == UI_BTN_EVT_SHORT) {
         int8_t oct = (s_core.cfg.octave_shift >= 1) ? -1 : (int8_t)(s_core.cfg.octave_shift + 1);
         theremin_core_set_mode(&s_core, s_core.cfg.scale_mode, s_core.cfg.wave_preset, oct);
         broadcast_mode_sync(now_ms);
     }
-    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_LONG_PRESS) {
+    if (evt_ready == UI_BTN_EVT_LONG_PRESS) {
         if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
             issue_bind_grant(now_ms);
         }
     }
 
-    while (hal_log_pop_rx_byte(&rx_cmd)) {
-        if (rx_cmd == 'S' || rx_cmd == 's') {
-            s_sim_inject = !s_sim_inject;
-            hal_log_printf("$SIM,enabled=%u\r\n", s_sim_inject ? 1U : 0U);
-        } else if (rx_cmd == 'B' || rx_cmd == 'b') {
-            if (link_peer_try_hub_grant(&s_peer_i, &s_peer_o, true, &s_next_session_id)) {
-                issue_bind_grant(now_ms);
-            }
-        }
-    }
+    /* Serial commands handled at top of stm1_app_run() so 'A'/'S'/'B' work in any mode */
 
     /* 6. 50 Hz (20 ms) Real-Time Core Step -> Buzzers + Dot Matrix + STM2-O Servo Stream */
     hub_state = compute_hub_state();
@@ -573,7 +717,9 @@ void stm1_app_run(void)
             buzzers_apply(s_out.voices_hz);
         }
 
-        theremin_render_dot24x8(&s_out, hub_state, now_ms, false, dot_buf);
+        theremin_render_dot24x8(&s_out,
+                                s_sim_inject ? LINK_STATE_BOUND_RUN : hub_state,
+                                now_ms, false, dot_buf);
         memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
 
         /* Stream SERVO_6CH to STM2-O */

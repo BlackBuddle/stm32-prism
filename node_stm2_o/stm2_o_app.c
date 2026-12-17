@@ -1,6 +1,7 @@
 #include "stm2_o_app.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "hal_board.h"
@@ -29,6 +30,10 @@ static wave_preset_t     s_wave_preset = WAVE_PRESET_STANDARD;
 
 static ui_lcd_ctx_t      s_lcd;
 static bool              s_diag_mode = false;
+static uint8_t           s_diag_pattern = 0U; /* 0=ALL-WAVE, 1=ALL-MID, 2=MANUAL */
+static uint8_t           s_diag_sel_ch = 0U;  /* 0..5 */
+static uint16_t          s_diag_manual_us[SERVO_NUM_CHANNELS];
+static uint32_t          s_last_diag_log_ms = 0U;
 
 static TIM_HandleTypeDef *srv_htim(uint8_t idx)
 {
@@ -117,9 +122,10 @@ static void servo_hw_init(void)
         if (HAL_TIM_PWM_ConfigChannel(srv_htim(i), &oc, srv_tim_ch(i)) != HAL_OK) {
             hal_board_error_handler();
         }
-        s_target_us[i]   = SERVO_PULSE_MID_US;
-        s_current_us[i]  = SERVO_PULSE_MID_US;
-        s_pwm_started[i] = false;
+        s_target_us[i]      = SERVO_PULSE_MID_US;
+        s_current_us[i]     = SERVO_PULSE_MID_US;
+        s_diag_manual_us[i] = SERVO_PULSE_MID_US;
+        s_pwm_started[i]    = false;
     }
 }
 
@@ -226,9 +232,34 @@ void stm2_o_app_init(void)
                    hal_lcd_nb_is_online() ? 1U : 0U);
 }
 
+static void diag_enter(uint32_t now_ms)
+{
+    uint8_t i;
+
+    s_diag_mode = true;
+    s_diag_pattern = 0U;
+    s_diag_sel_ch = 0U;
+    for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
+        s_diag_manual_us[i] = SERVO_PULSE_MID_US;
+    }
+    s_last_diag_log_ms = now_ms;
+    trigger_staggered_softstart(now_ms);
+    hal_log_printf("$DIAG,STM2-O,enter=1\r\n");
+}
+
+static void diag_exit(void)
+{
+    s_diag_mode = false;
+    hal_log_printf("$DIAG,STM2-O,enter=0\r\n");
+}
+
 void stm2_o_app_run(void)
 {
     uint32_t now_ms = hal_tick_ms();
+    ui_btn_event_t evt_mode  = hal_btn_pop(BTN_IDX_MODE);
+    ui_btn_event_t evt_up    = hal_btn_pop(BTN_IDX_UP);
+    ui_btn_event_t evt_down  = hal_btn_pop(BTN_IDX_DOWN);
+    ui_btn_event_t evt_ready = hal_btn_pop(BTN_IDX_READY);
     pkt_frame_t f;
     pkt_frame_t retry_f;
     char r0[17];
@@ -309,11 +340,40 @@ void stm2_o_app_run(void)
         hal_led_toggle();
     }
 
-    /* 3. Buttons: PC13 READY arming */
-    if (hal_btn_pop(BTN_IDX_READY) == UI_BTN_EVT_SHORT) {
+    /* 3. Buttons: BTN_UP 1.5s DIAG toggle, normal READY, DIAG pattern/manual control */
+    if (evt_up == UI_BTN_EVT_LONG_PRESS) {
         if (s_diag_mode) {
-            s_diag_mode = false;
+            diag_exit();
         } else {
+            diag_enter(now_ms);
+        }
+    } else if (s_diag_mode) {
+        if (evt_ready == UI_BTN_EVT_LONG_PRESS ||
+            (evt_ready == UI_BTN_EVT_SHORT && s_diag_pattern != 2U)) {
+            diag_exit();
+        } else {
+            if (evt_mode == UI_BTN_EVT_SHORT) {
+                s_diag_pattern = (uint8_t)((s_diag_pattern + 1U) % 3U);
+            }
+            if (s_diag_pattern == 2U) {
+                if (evt_ready == UI_BTN_EVT_SHORT) {
+                    s_diag_sel_ch = (uint8_t)((s_diag_sel_ch + 1U) % SERVO_NUM_CHANNELS);
+                }
+                if (evt_up == UI_BTN_EVT_SHORT) {
+                    s_diag_manual_us[s_diag_sel_ch] =
+                        clamp_servo_u16((uint16_t)(s_diag_manual_us[s_diag_sel_ch] + 150U));
+                }
+                if (evt_down == UI_BTN_EVT_SHORT) {
+                    uint16_t cur = s_diag_manual_us[s_diag_sel_ch];
+                    uint16_t next = (cur > (SERVO_PULSE_MIN_US + 150U))
+                                        ? (uint16_t)(cur - 150U)
+                                        : SERVO_PULSE_MIN_US;
+                    s_diag_manual_us[s_diag_sel_ch] = clamp_servo_u16(next);
+                }
+            }
+        }
+    } else {
+        if (evt_ready == UI_BTN_EVT_SHORT) {
             link_peer_set_local_ready(&s_peer_hub, !s_peer_hub.local_ready);
             send_ready_ind(now_ms);
         }
@@ -326,10 +386,20 @@ void stm2_o_app_run(void)
         s_last_20ms = now_ms;
         if (s_diag_mode) {
             uint8_t i;
-            float base = (float)(now_ms % 3000U) * (6.283185f / 3000.0f);
-            for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
-                float p = 1500.0f + 150.0f * sinf(base + (float)i * 0.65f);
-                s_target_us[i] = clamp_servo_u16((uint16_t)rintf(p));
+            if (s_diag_pattern == 0U) {
+                float base = (float)(now_ms % 3000U) * (6.283185f / 3000.0f);
+                for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
+                    float p = 1500.0f + 250.0f * sinf(base + (float)i * 0.65f);
+                    s_target_us[i] = clamp_servo_u16((uint16_t)rintf(p));
+                }
+            } else if (s_diag_pattern == 1U) {
+                for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
+                    s_target_us[i] = SERVO_PULSE_MID_US;
+                }
+            } else {
+                for (i = 0U; i < SERVO_NUM_CHANNELS; ++i) {
+                    s_target_us[i] = clamp_servo_u16(s_diag_manual_us[i]);
+                }
             }
             apply_slew_step_20ms(true);
         } else {
@@ -338,11 +408,38 @@ void stm2_o_app_run(void)
         }
     }
 
-    /* 5. Non-Blocking Incremental LCD Refresh */
-    ui_format_stm2_o(s_diag_mode ? LINK_STATE_BOUND_RUN : s_peer_hub.state,
-                     s_wave_preset, s_current_us, r0, r1);
+    /* 5. Standalone HW_DIAG CSV + Non-Blocking Incremental LCD Refresh */
     if (s_diag_mode) {
-        r0[0] = 'D';
+        if ((uint32_t)(now_ms - s_last_diag_log_ms) >= 200U) {
+            s_last_diag_log_ms = now_ms;
+            hal_led_toggle();
+            hal_log_printf("$DIAG_O,pat=%u,ch=%u,%u,%u,%u,%u,%u,%u\r\n",
+                           (unsigned)s_diag_pattern,
+                           (unsigned)s_diag_sel_ch,
+                           (unsigned)s_current_us[0], (unsigned)s_current_us[1],
+                           (unsigned)s_current_us[2], (unsigned)s_current_us[3],
+                           (unsigned)s_current_us[4], (unsigned)s_current_us[5]);
+        }
+        if (s_diag_pattern == 2U) {
+            char detail[17];
+            uint8_t ch_idx = (uint8_t)(s_diag_sel_ch % SERVO_NUM_CHANNELS);
+            uint16_t us = clamp_servo_u16(s_diag_manual_us[ch_idx]);
+            uint16_t deg = (us >= SERVO_PULSE_MIN_US)
+                               ? (uint16_t)((us - SERVO_PULSE_MIN_US) / 10U)
+                               : 0U;
+            if (deg > 180U) {
+                deg = 180U;
+            }
+            (void)snprintf(detail, sizeof(detail), "S%u:%4uus %3udeg",
+                           (unsigned)(ch_idx + 1U), (unsigned)us, (unsigned)deg);
+            ui_format_diag((uint8_t)NODE_ID_STM2_O, (uint8_t)(ch_idx + 1U), detail, r0, r1);
+        } else {
+            ui_format_stm2_o(LINK_STATE_BOUND_RUN, s_wave_preset, s_current_us, r0, r1);
+            r0[0] = 'D';
+            r0[1] = (s_diag_pattern == 0U) ? 'W' : 'M';
+        }
+    } else {
+        ui_format_stm2_o(s_peer_hub.state, s_wave_preset, s_current_us, r0, r1);
     }
     hal_lcd_nb_update(&s_lcd, r0, r1, now_ms);
 }
