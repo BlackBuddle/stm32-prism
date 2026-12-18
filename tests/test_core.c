@@ -7,6 +7,7 @@
 #include "crc16.h"
 #include "pkt_codec.h"
 #include "theremin_core.h"
+#include "us_eeruf.h"
 /* Makefile compiles test_core with CORE_SRCS only; pull ui_view.c directly for ui_btn_inject test */
 #include "ui_view.c"
 
@@ -536,6 +537,252 @@ static void test_oblique_echo_and_deadzone_coasting(void)
     }
 }
 
+static void test_us_eeruf_core_and_faults(void)
+{
+    us_eeruf_ctx_t ctx;
+    const uint8_t expected_stagger[US_EERUF_STAGGER_P] = { 7U, 11U, 15U, 9U, 13U };
+    const uint8_t tdm_pairs[3][2] = { { 0U, 3U }, { 1U, 4U }, { 2U, 5U } };
+    uint32_t super_sum = 0U;
+    uint16_t d;
+    uint8_t i;
+
+    /* 1. Static O(1) RAM budget <= 256 B & Coprime P=5 stagger sequence [7,11,15,9,13] */
+    assert(sizeof(us_eeruf_ctx_t) <= 256U);
+    us_eeruf_init(&ctx);
+    for (i = 0U; i < 15U; ++i) {
+        uint8_t slot_ms = us_eeruf_next_slot_ms(&ctx);
+        assert(slot_ms == expected_stagger[i % US_EERUF_STAGGER_P]);
+        assert(slot_ms >= 7U); /* >= 1 ms margin above 6 ms echo timeout */
+        super_sum += slot_ms;
+    }
+    assert(super_sum == 165U); /* 15 slots = exact 165 ms super-period (30.3 Hz) */
+
+    /* 2. Multi-bounce stationary reflector 0-ghost rejection across coprime P=5 TDM */
+    {
+        const uint32_t reflectors_us[4] = { 8000UL, 12000UL, 15500UL, 24000UL };
+        uint8_t r;
+        for (r = 0U; r < 4U; ++r) {
+            uint32_t tx_times[16];
+            uint8_t tx_cnt = 0U;
+            uint32_t t_us = 0UL;
+            uint16_t step;
+            us_eeruf_init(&ctx);
+            for (step = 0U; step < 180U; ++step) {
+                uint8_t slot = (uint8_t)(step % 3U);
+                uint8_t delay_ms = us_eeruf_next_slot_ms(&ctx);
+                uint8_t p_idx;
+                for (p_idx = 0U; p_idx < 2U; ++p_idx) {
+                    uint8_t ch = tdm_pairs[slot][p_idx];
+                    uint32_t earliest = 6001UL;
+                    uint8_t k;
+                    for (k = 0U; k < tx_cnt; ++k) {
+                        uint32_t age = t_us - tx_times[k];
+                        if (age > 0UL && reflectors_us[r] > age) {
+                            uint32_t arr = reflectors_us[r] - age;
+                            if (arr >= 292UL && arr < earliest) {
+                                earliest = arr;
+                            }
+                        }
+                    }
+                    if (earliest < 6000UL) {
+                        d = us_eeruf_step_channel(&ctx, ch, US_EERUF_EV_ECHO, (uint16_t)earliest, 33U);
+                    } else {
+                        d = us_eeruf_step_channel(&ctx, ch, US_EERUF_EV_OPEN_AIR, 6000U, 33U);
+                    }
+                    assert(d == US_EERUF_EMPTY_MM);
+                }
+                if (tx_cnt < 16U) {
+                    tx_times[tx_cnt++] = t_us;
+                } else {
+                    memmove(&tx_times[0], &tx_times[1], 15U * sizeof(uint32_t));
+                    tx_times[15] = t_us;
+                }
+                t_us += (uint32_t)delay_ms * 1000UL;
+            }
+        }
+    }
+
+    /* 3. 1-of-3 first-arrival masking survival via 3-state 2-of-3 + median3 (strict 3-ping entry) */
+    us_eeruf_init(&ctx);
+    assert(us_eeruf_step_channel(&ctx, 2U, US_EERUF_EV_ECHO, 1865U, 33U) == US_EERUF_EMPTY_MM);
+    assert(ctx.verified[2] == 0U);
+    d = us_eeruf_step_channel(&ctx, 2U, US_EERUF_EV_ECHO, 1872U, 31U); /* tentative 2-ping silent */
+    assert(d == US_EERUF_EMPTY_MM && ctx.verified[2] == 1U);
+    d = us_eeruf_step_channel(&ctx, 2U, US_EERUF_EV_ECHO, 1880U, 35U); /* locked 3-ping active */
+    assert(d >= 319U && d <= 323U && ctx.verified[2] == 2U);
+    /* Inject 1-of-3 ceiling mask (980 us = 168 mm) -> survives via median3 & drops conf 2->1 */
+    d = us_eeruf_step_channel(&ctx, 2U, US_EERUF_EV_ECHO, 980U, 37U);
+    assert(d >= 319U && d <= 323U && ctx.verified[2] == 1U);
+    /* Recover cleanly on next true echo -> re-locks to verified == 2 */
+    d = us_eeruf_step_channel(&ctx, 2U, US_EERUF_EV_ECHO, 1890U, 29U);
+    assert(d >= 320U && d <= 325U && ctx.verified[2] == 2U);
+
+    /* 4. CH1 (ch=0) 80 ms holdoff verified hold with ZERO unverified ghost hold */
+    us_eeruf_init(&ctx);
+    /* 4a) Unverified 1-ping ghost followed by NO_RISE MUST NOT HOLD */
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_ECHO, 1050U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_NO_RISE, 0U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_NO_RISE, 0U, 31U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_get_dist_mm(&ctx, 0U) == US_EERUF_EMPTY_MM);
+    /* 4b) Verified CH0 hand survives 2x NO_RISE (64..80 ms holdoff) and recovers */
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_OPEN_AIR, 6000U, 35U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_ECHO, 1400U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_ECHO, 1410U, 31U) == US_EERUF_EMPTY_MM);
+    assert(ctx.verified[0] == 1U);
+    d = us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_ECHO, 1420U, 35U); /* ~241 mm locked */
+    assert(d >= 240U && d <= 245U && ctx.verified[0] == 2U);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_NO_RISE, 0U, 33U) == d);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_NO_RISE, 0U, 31U) == d);
+    d = us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_ECHO, 1425U, 35U);
+    assert(d >= 240U && d <= 246U && ctx.verified[0] == 2U);
+    /* 4c) Accidental 2-ping L2=20->L1=9 double-bounce (291->317 mm) followed by OPEN_AIR stays silent */
+    us_eeruf_init(&ctx);
+    assert(us_eeruf_step_channel(&ctx, 4U, US_EERUF_EV_ECHO, 1700U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 4U, US_EERUF_EV_ECHO, 1840U, 35U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 4U, US_EERUF_EV_OPEN_AIR, 6000U, 33U) == US_EERUF_EMPTY_MM);
+    assert(ctx.verified[4] == 0U && us_eeruf_get_dist_mm(&ctx, 4U) == US_EERUF_EMPTY_MM);
+
+    /* 5. Open-air immediate 600 mm without sticking across 38 ms busy NO_RISE tail */
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_OPEN_AIR, 6000U, 33U) == US_EERUF_EMPTY_MM);
+    assert(ctx.verified[0] == 0U && us_eeruf_get_dist_mm(&ctx, 0U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, US_EERUF_EV_NO_RISE, 0U, 33U) == US_EERUF_EMPTY_MM);
+
+    /* 6. Disconnect Fail-Closed <= 120 ms across all 15 super-period phases & all 6 channels */
+    {
+        uint8_t phase;
+        uint8_t target_ch;
+        for (phase = 0U; phase < 15U; ++phase) {
+            for (target_ch = 0U; target_ch < US_EERUF_NUM_CH; ++target_ch) {
+                uint8_t slot = (uint8_t)(phase % 3U);
+                uint32_t t_ms = 0UL;
+                uint32_t last_t = 0UL;
+                uint32_t fail_ms = 9999UL;
+                uint8_t k;
+
+                us_eeruf_init(&ctx);
+                for (k = 0U; k < phase; ++k) {
+                    (void)us_eeruf_next_slot_ms(&ctx);
+                }
+                (void)us_eeruf_step_channel(&ctx, target_ch, US_EERUF_EV_ECHO, 1200U, 33U);
+                (void)us_eeruf_step_channel(&ctx, target_ch, US_EERUF_EV_ECHO, 1205U, 33U);
+                d = us_eeruf_step_channel(&ctx, target_ch, US_EERUF_EV_ECHO, 1208U, 33U);
+                assert(d < US_EERUF_EMPTY_MM && ctx.verified[target_ch] == 2U);
+
+                for (k = 0U; k < 30U; ++k) {
+                    uint8_t delay_ms = us_eeruf_next_slot_ms(&ctx);
+                    t_ms += delay_ms;
+                    if (target_ch == tdm_pairs[slot][0] || target_ch == tdm_pairs[slot][1]) {
+                        uint16_t dt = (uint16_t)(t_ms - last_t);
+                        last_t = t_ms;
+                        if (us_eeruf_step_channel(&ctx, target_ch, US_EERUF_EV_NO_RISE, 0U, dt) == US_EERUF_EMPTY_MM) {
+                            fail_ms = t_ms + 6UL; /* include 6 ms echo timeout */
+                            break;
+                        }
+                    }
+                    slot = (uint8_t)((slot + 1U) % 3U);
+                }
+                assert(fail_ms <= 120UL);
+            }
+        }
+    }
+
+    /* 7. Invalid input Safe Baseline Fallback & uint16 overflow saturation */
+    us_eeruf_init(NULL);
+    assert(us_eeruf_next_slot_ms(NULL) == US_EERUF_NOMINAL_SLOT_MS);
+    assert(us_eeruf_get_dist_mm(NULL, 0U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(NULL, 0U, US_EERUF_EV_ECHO, 1500U, 33U) == US_EERUF_EMPTY_MM);
+    us_eeruf_init(&ctx);
+    assert(us_eeruf_step_channel(&ctx, 6U, US_EERUF_EV_ECHO, 1500U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 255U, US_EERUF_EV_ECHO, 1500U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, 3U, 1500U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 0U, 255U, 1500U, 33U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_get_dist_mm(&ctx, 6U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_pulse_us_to_mm(0U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_pulse_us_to_mm(291U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_pulse_us_to_mm(292U) == 50U);
+    assert(us_eeruf_pulse_us_to_mm(3266U) == 560U);
+    assert(us_eeruf_pulse_us_to_mm(3272U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_pulse_us_to_mm(65535U) == US_EERUF_EMPTY_MM);
+    assert(us_eeruf_step_channel(&ctx, 4U, US_EERUF_EV_NO_RISE, 0U, 65535U) == US_EERUF_EMPTY_MM);
+    assert(ctx.no_rise_elapsed_ms[4] == US_EERUF_ELAPSED_CAP_MS);
+}
+
+static void test_far_bistatic_and_rod_tracking(void)
+{
+    theremin_cfg_t cfg = theremin_default_cfg();
+    theremin_state_t st;
+    theremin_out_t out;
+    int t;
+
+    /* 1. Gapped 2-TX bistatic shadow on CH5 while rod is over CH2/CH3 stays anchored left (<2.2) */
+    theremin_core_init(&st, &cfg);
+    for (t = 0; t < 15; ++t) {
+        float raw[6] = { 600.0f, 372.0f, 348.0f, 600.0f, 382.0f, 600.0f };
+        theremin_core_step(&st, raw, true, &out);
+    }
+    assert(out.active_hands == 1U);
+    assert(out.hand[0].x_pos < 2.2f);
+
+    /* 2. Gapped 2-TX bistatic shadow on CH3 while rod is over CH5/CH6 stays anchored right (>3.8) */
+    theremin_core_init(&st, &cfg);
+    for (t = 0; t < 15; ++t) {
+        float raw[6] = { 600.0f, 600.0f, 405.0f, 600.0f, 368.0f, 395.0f };
+        theremin_core_step(&st, raw, true, &out);
+    }
+    assert(out.active_hands == 1U);
+    assert(out.hand[0].x_pos > 3.8f);
+
+    /* 3. Simultaneous pair interference dip (t=15.17 pattern) must NOT teleport x by >= 0.60 */
+    theremin_core_init(&st, &cfg);
+    {
+        float x_before;
+        for (t = 0; t < 10; ++t) {
+            float raw[6] = { 600.0f, 384.0f, 374.0f, 393.0f, 394.0f, 600.0f };
+            theremin_core_step(&st, raw, true, &out);
+        }
+        x_before = out.hand[0].x_pos;
+        for (t = 0; t < 2; ++t) {
+            float dip[6] = { 600.0f, 332.0f, 374.0f, 379.0f, 325.0f, 409.0f };
+            theremin_core_step(&st, dip, true, &out);
+            assert(out.active_hands == 1U);
+            assert(fabsf(out.hand[0].x_pos - x_before) < 0.60f);
+        }
+    }
+
+    /* 4. Edge exit (CH5+CH6 -> CH6 only) advances smoothly without cliff snap (>0.60) */
+    theremin_core_init(&st, &cfg);
+    {
+        float x_prev = 0.0f;
+        float max_step = 0.0f;
+        for (t = 0; t < 15; ++t) {
+            float raw[6] = { 600.0f, 600.0f, 600.0f, 600.0f, 340.0f, 355.0f };
+            theremin_core_step(&st, raw, true, &out);
+            x_prev = out.hand[0].x_pos;
+        }
+        for (t = 0; t < 10; ++t) {
+            float raw[6] = { 600.0f, 600.0f, 600.0f, 600.0f, 600.0f, 355.0f };
+            float dx;
+            theremin_core_step(&st, raw, true, &out);
+            dx = fabsf(out.hand[0].x_pos - x_prev);
+            if (dx > max_step) {
+                max_step = dx;
+            }
+            x_prev = out.hand[0].x_pos;
+        }
+        assert(max_step <= 0.60f);
+        assert(x_prev > 4.6f);
+    }
+
+    /* 5. Single-channel CH1 produces exact finite x_pos == 0.0f */
+    theremin_core_init(&st, &cfg);
+    for (t = 0; t < 10; ++t) {
+        float raw[6] = { 371.0f, 600.0f, 600.0f, 600.0f, 600.0f, 600.0f };
+        theremin_core_step(&st, raw, true, &out);
+    }
+    assert(out.active_hands == 1U);
+    assert(isfinite(out.hand[0].x_pos) && fabsf(out.hand[0].x_pos) < 1e-6f);
+}
+
 int main(void)
 {
     test_crc16_vector();
@@ -548,6 +795,8 @@ int main(void)
     test_ui_btn_inject();
     test_huber_map_gn_localization_and_fallback();
     test_oblique_echo_and_deadzone_coasting();
+    test_us_eeruf_core_and_faults();
+    test_far_bistatic_and_rod_tracking();
     printf("[test_core] ALL TESTS PASSED\n");
     return 0;
 }

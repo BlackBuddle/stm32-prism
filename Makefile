@@ -18,7 +18,7 @@ ARM_SIZE     := $(ARM_PREFIX)size
 BUILD_DIR    := build
 OBJ_DIR      := $(BUILD_DIR)/obj
 
-CORE_SRCS    := common_core/crc16.c common_core/pkt_codec.c common_core/theremin_core.c
+CORE_SRCS    := common_core/crc16.c common_core/pkt_codec.c common_core/theremin_core.c common_core/us_eeruf.c
 UI_SRCS      := common_ui/ui_view.c
 
 # Vendor STM32CubeF4 HAL & BSP (read-only snapshot synced into vendor/)
@@ -110,7 +110,13 @@ $(BUILD_DIR)/test_ui: $(UI_SRCS) $(UI_HDRS) tests/test_ui.c | $(BUILD_DIR)
 $(BUILD_DIR)/test_equivalence: $(CORE_SRCS) $(CORE_HDRS) tests/test_equivalence.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) $(CORE_SRCS) tests/test_equivalence.c $(HOST_LDFLAGS) -o $@
 
-test_host: $(BUILD_DIR)/test_core $(BUILD_DIR)/test_ui $(BUILD_DIR)/test_equivalence
+$(BUILD_DIR)/test_eeruf_equiv: common_core/us_eeruf.c $(CORE_HDRS) tests/test_eeruf_equiv.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) common_core/us_eeruf.c tests/test_eeruf_equiv.c -o $@
+
+$(BUILD_DIR)/test_loc_equiv: $(CORE_SRCS) $(CORE_HDRS) tests/test_loc_equiv.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) $(CORE_SRCS) tests/test_loc_equiv.c $(HOST_LDFLAGS) -o $@
+
+test_host: $(BUILD_DIR)/test_core $(BUILD_DIR)/test_ui $(BUILD_DIR)/test_equivalence $(BUILD_DIR)/test_eeruf_equiv $(BUILD_DIR)/test_loc_equiv
 	./$(BUILD_DIR)/test_core
 	./$(BUILD_DIR)/test_ui
 

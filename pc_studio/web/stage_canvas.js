@@ -201,6 +201,8 @@
       }));
       this.twoHandSincePerf = 0;
       this.lastStepPerf = performance.now();
+      this._lastAirRangesSig = "";
+      this._lastAirPeakIdx = -1;
       this.songKey = "free";
       this.songTimeline = buildSongTimeline("free");
       this.songStartPerf = performance.now();
@@ -444,6 +446,9 @@
       const inst = this.audio ? this.audio.instrument : "handpan";
       const midis = this._getAirKeyMidis();
       const glissHands = [];
+      const rangesSig = Array.isArray(rangesMm) ? rangesMm.join(",") : "";
+      const isNewSample = rangesSig !== this._lastAirRangesSig;
+      this._lastAirRangesSig = rangesSig;
 
       // 1. Update per-channel median+EMA, vertical velocity vz, bounce-strike, & empty gap timers
       for (let i = 0; i < 6; i++) {
@@ -456,8 +461,17 @@
         if (valid) {
           tr.lastValidPerf = now;
           tr.emptySincePerf = 0;
-          tr.buf[tr.idx] = raw;
-          tr.idx = (tr.idx + 1) % 3;
+          if (isNewSample || !wasActive) {
+            if (!wasActive) {
+              tr.buf[0] = raw;
+              tr.buf[1] = raw;
+              tr.buf[2] = raw;
+              tr.idx = 0;
+            } else {
+              tr.buf[tr.idx] = raw;
+              tr.idx = (tr.idx + 1) % 3;
+            }
+          }
           const s = tr.buf.slice().sort((a, b) => a - b);
           const med = s[1];
           tr.prevFiltMm = tr.active ? tr.filtMm : raw;
@@ -513,12 +527,27 @@
         return glissHands.slice(0, 3);
       }
 
+      // 1b. Suppress isolated far-distance 2-TX bistatic pair shadows (j, p=(j+3)%6)
+      const bistaticSuppressed = [false, false, false, false, false, false];
+      for (let j = 0; j < 6; j++) {
+        const tr = this.chTracker[j];
+        if (!tr.active || tr.filtMm < 240) continue;
+        const leftAct = j > 0 && this.chTracker[j - 1].active;
+        const rightAct = j < 5 && this.chTracker[j + 1].active;
+        if (leftAct || rightAct) continue;
+        const p = (j + 3) % 6;
+        const ptr = this.chTracker[p];
+        if (ptr.active && tr.filtMm >= ptr.filtMm + 5) {
+          bistaticSuppressed[j] = true;
+        }
+      }
+
       // 2. Connected-Component Cluster + Valley Detection (1 cluster = strictly 1 hand!)
       const clusters = [];
       let curCluster = null;
       for (let i = 0; i < 6; i++) {
         const tr = this.chTracker[i];
-        if (!tr.active) {
+        if (!tr.active || bistaticSuppressed[i]) {
           curCluster = null;
           continue;
         }
@@ -527,6 +556,7 @@
           curCluster !== null &&
           i < 5 &&
           this.chTracker[i + 1].active &&
+          !bistaticSuppressed[i + 1] &&
           tr.filtMm >= Math.min(this.chTracker[i - 1].filtMm, this.chTracker[i + 1].filtMm) + 100;
         if (isValley) {
           curCluster = null;
@@ -540,6 +570,24 @@
           if (tr.filtMm < curCluster.peakMm) {
             curCluster.peakMm = tr.filtMm;
             curCluster.peakIdx = i;
+          }
+        }
+      }
+
+      // Far-distance single-cluster peak continuity hysteresis (prevents CH3->CH2->CH5->CH4 ping-pong)
+      if (this._lastAirPeakIdx >= 0 && this._lastAirPeakIdx < 6) {
+        const prevIdx = this._lastAirPeakIdx;
+        const prevTr = this.chTracker[prevIdx];
+        if (prevTr.active && !bistaticSuppressed[prevIdx]) {
+          for (let ci = 0; ci < clusters.length; ci++) {
+            const c = clusters[ci];
+            if (prevIdx >= c.minIdx && prevIdx <= c.maxIdx && c.peakIdx !== prevIdx && c.peakMm >= 240) {
+              const margin = Math.abs(c.peakIdx - prevIdx) >= 2 ? 12 : 6;
+              if (c.peakMm + margin >= prevTr.filtMm) {
+                c.peakIdx = prevIdx;
+                c.peakMm = prevTr.filtMm;
+              }
+            }
           }
         }
       }
@@ -608,6 +656,7 @@
       }
 
       hands.sort((a, b) => a.idx - b.idx);
+      this._lastAirPeakIdx = hands.length > 0 ? hands[0].idx : -1;
 
       // Ambient Swell 2-hand orchestral conduct: Left hand selects chord, Right hand height sweeps filter!
       if (inst === "pad" && hands.length === 2) {
@@ -946,7 +995,7 @@
           this.stopReplay();
           this.simActive = false;
         }
-      } else if (this.inputSource === "live" && this.hwPlay && this.hwPlay.fresh) {
+      } else if (this.inputSource === "live" && !this.simActive && this.hwPlay && this.hwPlay.fresh) {
         const hp = this.hwPlay;
         if (this.playMode === "air_keys") {
           const airHands = this._stepAirKeysLive(now, hp.ranges_mm);
@@ -971,11 +1020,40 @@
             servos: this.hwServosUs,
           };
         } else {
-          const rawActive = hp.hands > 0 && hp.hz0 > 40;
-          const rawAmp = rawActive ? clamp((hp.d0_pm || 250) / 500, 0.15, 1.0) : 0;
-          const rawX = clamp(hp.x, 0, 1);
-          const rawZ = hp.z_mm > 0 ? hp.z_mm : 200;
-          const rawHz = hp.hz0 || 0;
+          const { sensorXMm, arraySpanMm } = getSensorConstants();
+          const hasHwHand = hp.hands > 0 && hp.z_mm > 0;
+          let fbActive = false;
+          let fbX = 0.5;
+          let fbZ = 200;
+          if (!hasHwHand && Array.isArray(hp.ranges_mm) && hp.ranges_mm.length === 6) {
+            let wSum = 0;
+            let xNum = 0;
+            let zNum = 0;
+            for (let i = 0; i < 6; i++) {
+              const d = hp.ranges_mm[i];
+              if (d >= 45 && d < 410) {
+                const prox = 450 - d;
+                const w = prox * prox;
+                wSum += w;
+                xNum += (sensorXMm[i] / arraySpanMm) * w;
+                zNum += d * w;
+              }
+            }
+            if (wSum > 0) {
+              fbActive = true;
+              fbX = clamp(xNum / wSum, 0, 1);
+              fbZ = clamp(zNum / wSum, 50, 410);
+            }
+          }
+          const rawActive = hasHwHand || fbActive;
+          const rawX = hasHwHand ? clamp(hp.x, 0, 1) : fbX;
+          const rawZ = hasHwHand ? hp.z_mm : fbZ;
+          const rawHz = rawActive
+            ? (hp.hz0 > 40 ? hp.hz0 : clamp(196 * Math.pow(2, rawX * 2.5), 65, 3520))
+            : 0;
+          const rawAmp = rawActive
+            ? (hp.d0_pm > 0 ? clamp(hp.d0_pm / 500, 0.15, 1.0) : clamp(1.0 - (rawZ - 50) / 360, 0.25, 1.0))
+            : 0;
 
           let outX = rawX;
           let outZ = rawZ;
@@ -1158,7 +1236,10 @@
       // Render canvases ONLY while Tab 1 is visible (AUD-16)
       if (this.renderActive) {
         // Critically-damped spring interpolation for smooth stage pointer
-        const targetX = clamp(frame.x, 0.02, 0.98);
+        const targetX =
+          this.inputSource === "live" && !this.simActive && this.playMode !== "air_keys"
+            ? 0.08 + clamp(frame.x, 0, 1) * 0.84
+            : clamp(frame.x, 0.02, 0.98);
         const targetY = zToNormY(frame.zMm || 200);
         const omega = 22.0; // natural angular frequency (critically damped: zeta = 1)
         const dx = this.dispX - targetX;

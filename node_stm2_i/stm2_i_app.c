@@ -8,6 +8,7 @@
 #include "pinmap_3node.h"
 #include "pkt_codec.h"
 #include "ui_view.h"
+#include "us_eeruf.h"
 
 hal_uart_link_t   g_link_hub;
 TIM_HandleTypeDef g_htim3_ic;
@@ -16,17 +17,23 @@ TIM_HandleTypeDef g_htim4_ic;
 typedef struct {
     volatile uint8_t  waiting_fall;
     volatile uint8_t  done;
+    volatile uint8_t  captured;
     volatile uint16_t rise_us;
-    volatile uint16_t dist_mm;
+    volatile uint16_t captured_us;
+    uint8_t           processed;
+    uint8_t           has_prev_trig;
     uint32_t          trig_ms;
+    uint16_t          cycle_dt_ms;
 } us_channel_t;
 
 static us_channel_t    s_ch[US_NUM_CHANNELS];
+static us_eeruf_ctx_t  s_eeruf;
 static uint8_t         s_tdm_slot = 0U;
+static uint8_t         s_cur_slot_ms = US_TDM_SLOT_MS;
 static uint32_t        s_last_slot_ms = 0U;
 static uint32_t        s_scan_frames = 0U;
 static uint32_t        s_scan_hz_ms = 0U;
-static uint8_t         s_scan_hz = 47U;
+static uint8_t         s_scan_hz = 30U;
 
 static link_peer_fsm_t s_peer_hub;
 static pkt_ctrl_tx_t   s_ctrl_tx;
@@ -45,11 +52,14 @@ static uint8_t         s_diag_ch_view = 0U;   /* 0=ALL 6ch, 1..6=CH1..CH6 */
 static uint8_t         s_diag_last_ch = 1U;
 static uint32_t        s_last_diag_log_ms = 0U;
 static volatile uint8_t s_ch_edge_mask = 0U;
+static volatile uint16_t s_rise_cnt[US_NUM_CHANNELS];
+static volatile uint16_t s_fall_cnt[US_NUM_CHANNELS];
+static volatile uint16_t s_last_pulse_us[US_NUM_CHANNELS];
 static hal_cmd_line_t  s_cmd_line;
 static bool            s_force_stat = false;
 static uint32_t        s_last_stat_ms = 0U;
 
-/* Far-pair 2-TX 3-slot TDM ({0,3}, {1,4}, {2,5} across 24.3-24.8 cm): 21 ms full 6-ch cycle (~47.6 Hz) */
+/* Far-pair 2-TX 3-slot Coprime P=5 EERUF TDM ({0,3}, {1,4}, {2,5}): [7,11,15,9,13] ms (~30.3 Hz) */
 static const uint8_t kTdmPairs[US_TDM_SLOTS][2] = { { 0U, 3U }, { 1U, 4U }, { 2U, 5U } };
 
 static const uint16_t kTrigPins[US_NUM_CHANNELS] = {
@@ -141,6 +151,9 @@ static void ultrasonic_hw_init(void)
     ic.ICPrescaler = TIM_ICPSC_DIV1;
     ic.ICFilter    = US_IC_FILTER;
 
+    us_eeruf_init(&s_eeruf);
+    s_cur_slot_ms = US_TDM_SLOT_MS;
+
     for (i = 0U; i < US_NUM_CHANNELS; ++i) {
         TIM_HandleTypeDef *ht = channel_htim(i);
         uint32_t ch = channel_tim_ch(i);
@@ -148,8 +161,18 @@ static void ultrasonic_hw_init(void)
             hal_board_error_handler();
         }
         (void)HAL_TIM_IC_Start_IT(ht, ch);
-        s_ch[i].dist_mm = PKT_SENSOR_EMPTY_MM;
+        s_ch[i].waiting_fall = 0U;
         s_ch[i].done = 1U;
+        s_ch[i].captured = 0U;
+        s_ch[i].rise_us = 0U;
+        s_ch[i].captured_us = 0U;
+        s_ch[i].processed = 1U;
+        s_ch[i].has_prev_trig = 0U;
+        s_ch[i].trig_ms = 0U;
+        s_ch[i].cycle_dt_ms = 33U;
+        s_rise_cnt[i] = 0U;
+        s_fall_cnt[i] = 0U;
+        s_last_pulse_us[i] = 0U;
     }
 
     HAL_NVIC_SetPriority(TIM3_IRQn, 1U, 0U);
@@ -185,43 +208,95 @@ void stm2_i_on_ic_capture(TIM_HandleTypeDef *htim)
 
     if (s_ch[idx].waiting_fall == 0U) {
         s_ch_edge_mask |= (uint8_t)(1U << idx);
+        s_rise_cnt[idx]++;
         s_ch[idx].rise_us = cap;
         s_ch[idx].waiting_fall = 1U;
         __HAL_TIM_SET_CAPTUREPOLARITY(htim, ch_id, TIM_INPUTCHANNELPOLARITY_FALLING);
     } else {
         uint16_t pulse_us = (uint16_t)(cap - s_ch[idx].rise_us);
-        uint32_t d_mm = ((uint32_t)pulse_us * 343UL) / 2000UL;
 
+        s_fall_cnt[idx]++;
+        s_last_pulse_us[idx] = pulse_us;
+        s_ch[idx].captured_us = pulse_us;
+        s_ch[idx].captured = 1U;
         s_ch[idx].waiting_fall = 0U;
         s_ch[idx].done = 1U;
         __HAL_TIM_SET_CAPTUREPOLARITY(htim, ch_id, TIM_INPUTCHANNELPOLARITY_RISING);
-
-        if (d_mm >= PKT_SENSOR_MIN_MM && d_mm <= PKT_SENSOR_MAX_ENCODABLE_MM) {
-            s_ch[idx].dist_mm = (uint16_t)d_mm;
-        } else {
-            s_ch[idx].dist_mm = PKT_SENSOR_EMPTY_MM;
-        }
     }
 }
 
-static bool any_channel_busy(uint32_t now_ms)
+static bool poll_us_channels(uint32_t now_ms)
 {
+    bool busy = false;
     uint8_t i;
+
     for (i = 0U; i < US_NUM_CHANNELS; ++i) {
-        if (s_ch[i].done == 0U) {
-            if ((uint32_t)(now_ms - s_ch[i].trig_ms) >= US_ECHO_TIMEOUT_MS) {
-                /* Hard echo timeout -> EMPTY_MM and re-arm rising edge */
-                s_ch[i].waiting_fall = 0U;
-                s_ch[i].done = 1U;
-                s_ch[i].dist_mm = PKT_SENSOR_EMPTY_MM;
-                __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(i), channel_tim_ch(i),
-                                              TIM_INPUTCHANNELPOLARITY_RISING);
+        uint8_t ev = 0xFFU;
+        uint16_t pulse_us = 0U;
+        uint16_t dt_ms;
+
+        if (s_ch[i].processed != 0U) {
+            continue;
+        }
+        dt_ms = s_ch[i].cycle_dt_ms;
+
+        __disable_irq();
+        if (s_ch[i].captured != 0U) {
+            pulse_us = s_ch[i].captured_us;
+            s_ch[i].captured = 0U;
+            s_ch[i].done = 1U;
+            s_ch[i].processed = 1U;
+            ev = (uint8_t)US_EERUF_EV_ECHO;
+        } else if (s_ch[i].done == 0U &&
+                   (uint32_t)(now_ms - s_ch[i].trig_ms) >= US_ECHO_TIMEOUT_MS) {
+            uint8_t had_rise = s_ch[i].waiting_fall;
+            s_ch[i].waiting_fall = 0U;
+            s_ch[i].done = 1U;
+            s_ch[i].processed = 1U;
+            __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(i), channel_tim_ch(i),
+                                          TIM_INPUTCHANNELPOLARITY_RISING);
+            if (had_rise != 0U) {
+                ev = (uint8_t)US_EERUF_EV_OPEN_AIR;
+                pulse_us = (uint16_t)(US_ECHO_TIMEOUT_MS * 1000U);
             } else {
-                return true;
+                ev = (uint8_t)US_EERUF_EV_NO_RISE;
+                pulse_us = 0U;
             }
+        } else if (s_ch[i].done == 0U) {
+            busy = true;
+        }
+        __enable_irq();
+
+        if (ev != 0xFFU) {
+            (void)us_eeruf_step_channel(&s_eeruf, i, ev, pulse_us, dt_ms);
         }
     }
-    return false;
+    return busy;
+}
+
+static void arm_channel_for_trig(uint8_t ch, uint32_t now_ms)
+{
+    if (s_ch[ch].has_prev_trig != 0U) {
+        uint32_t dt = (uint32_t)(now_ms - s_ch[ch].trig_ms);
+        if (dt < 1U) {
+            dt = 1U;
+        } else if (dt > 200U) {
+            dt = 200U;
+        }
+        s_ch[ch].cycle_dt_ms = (uint16_t)dt;
+    } else {
+        s_ch[ch].has_prev_trig = 1U;
+        s_ch[ch].cycle_dt_ms = 33U;
+    }
+
+    __disable_irq();
+    s_ch[ch].waiting_fall = 0U;
+    s_ch[ch].captured = 0U;
+    s_ch[ch].done = 0U;
+    s_ch[ch].processed = 0U;
+    s_ch[ch].trig_ms = now_ms;
+    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(ch), channel_tim_ch(ch), TIM_INPUTCHANNELPOLARITY_RISING);
+    __enable_irq();
 }
 
 static void fire_tdm_slot(uint8_t slot, uint32_t now_ms)
@@ -231,20 +306,15 @@ static void fire_tdm_slot(uint8_t slot, uint32_t now_ms)
     uint8_t ch_b = kTdmPairs[s][1];
     uint16_t mask = (uint16_t)(kTrigPins[ch_a] | kTrigPins[ch_b]);
 
-    s_ch[ch_a].waiting_fall = 0U;
-    s_ch[ch_a].done = 0U;
-    s_ch[ch_a].trig_ms = now_ms;
-    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(ch_a), channel_tim_ch(ch_a), TIM_INPUTCHANNELPOLARITY_RISING);
-
-    s_ch[ch_b].waiting_fall = 0U;
-    s_ch[ch_b].done = 0U;
-    s_ch[ch_b].trig_ms = now_ms;
-    __HAL_TIM_SET_CAPTUREPOLARITY(channel_htim(ch_b), channel_tim_ch(ch_b), TIM_INPUTCHANNELPOLARITY_RISING);
+    arm_channel_for_trig(ch_a, now_ms);
+    arm_channel_for_trig(ch_b, now_ms);
 
     /* Far-pair 2-TX 10 us DWT trigger pulse (24.3-24.8 cm separation) */
     US_TRIG_PORT->BSRR = mask;
     hal_delay_us_dwt(US_TRIG_PULSE_US);
     US_TRIG_PORT->BSRR = ((uint32_t)mask << 16U);
+
+    s_cur_slot_ms = us_eeruf_next_slot_ms(&s_eeruf);
 }
 
 static void send_ready_ind(uint32_t now_ms)
@@ -292,7 +362,7 @@ static void send_sensor_stream(void)
     uint8_t i;
 
     for (i = 0U; i < US_NUM_CHANNELS; ++i) {
-        s6.dist_mm[i] = s_ch[i].dist_mm;
+        s6.dist_mm[i] = us_eeruf_get_dist_mm(&s_eeruf, i);
     }
     s6.cal_active  = s_cal_active ? 1U : 0U;
     s6.diag_active = s_diag_mode ? 1U : 0U;
@@ -473,11 +543,12 @@ void stm2_i_app_run(void)
         }
     }
 
-    /* 4. 7 ms Far-Pair 2-TX 3-Slot TDM Scheduler (21 ms full sweep) + Echo-Busy Interlock */
+    /* 4. Coprime P=5 EERUF Far-Pair 2-TX 3-Slot TDM Scheduler ([7,11,15,9,13] ms, ~30.3 Hz) + Echo-Busy Interlock */
     {
         uint32_t elapsed = (uint32_t)(now_ms - s_last_slot_ms);
-        bool busy = any_channel_busy(now_ms);
-        if (elapsed >= US_TDM_SLOT_MS && (!busy || elapsed >= (US_TDM_SLOT_MS + US_ECHO_BUSY_MAX_EXTRA_MS))) {
+        bool busy = poll_us_channels(now_ms);
+        if (elapsed >= (uint32_t)s_cur_slot_ms &&
+            (!busy || elapsed >= ((uint32_t)s_cur_slot_ms + US_ECHO_BUSY_MAX_EXTRA_MS))) {
             s_last_slot_ms = now_ms;
             fire_tdm_slot(s_tdm_slot, now_ms);
             s_tdm_slot = (uint8_t)((s_tdm_slot + 1U) % US_TDM_SLOTS);
@@ -493,15 +564,43 @@ void stm2_i_app_run(void)
         }
     }
 
-    /* Measure scan rate every 1 second */
+    /* Measure scan rate & emit 1 Hz per-channel edge/pin diagnostic */
     if ((uint32_t)(now_ms - s_scan_hz_ms) >= 1000U) {
+        uint16_t rc[US_NUM_CHANNELS];
+        uint16_t fc[US_NUM_CHANNELS];
+        uint16_t pus[US_NUM_CHANNELS];
+        uint8_t lvl = 0U;
+
         s_scan_hz_ms = now_ms;
         s_scan_hz = (uint8_t)((s_scan_frames > 99U) ? 99U : s_scan_frames);
         s_scan_frames = 0U;
+
+        for (i = 0U; i < US_NUM_CHANNELS; ++i) {
+            rc[i] = s_rise_cnt[i];
+            fc[i] = s_fall_cnt[i];
+            pus[i] = s_last_pulse_us[i];
+            s_rise_cnt[i] = 0U;
+            s_fall_cnt[i] = 0U;
+        }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM3_PORT, US_ECHO_0_PIN) == GPIO_PIN_SET) { lvl |= 0x01U; }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM3_PORT, US_ECHO_1_PIN) == GPIO_PIN_SET) { lvl |= 0x02U; }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM3_PORT, US_ECHO_2_PIN) == GPIO_PIN_SET) { lvl |= 0x04U; }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM3_PORT, US_ECHO_3_PIN) == GPIO_PIN_SET) { lvl |= 0x08U; }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM4_PORT, US_ECHO_4_PIN) == GPIO_PIN_SET) { lvl |= 0x10U; }
+        if (HAL_GPIO_ReadPin(US_ECHO_TIM4_PORT, US_ECHO_5_PIN) == GPIO_PIN_SET) { lvl |= 0x20U; }
+
+        hal_log_printf("$USDBG,rc=%u,%u,%u,%u,%u,%u,fc=%u,%u,%u,%u,%u,%u,lvl=%02X,us=%u,%u,%u,%u,%u,%u\r\n",
+                       (unsigned)rc[0], (unsigned)rc[1], (unsigned)rc[2],
+                       (unsigned)rc[3], (unsigned)rc[4], (unsigned)rc[5],
+                       (unsigned)fc[0], (unsigned)fc[1], (unsigned)fc[2],
+                       (unsigned)fc[3], (unsigned)fc[4], (unsigned)fc[5],
+                       (unsigned)lvl,
+                       (unsigned)pus[0], (unsigned)pus[1], (unsigned)pus[2],
+                       (unsigned)pus[3], (unsigned)pus[4], (unsigned)pus[5]);
     }
 
     for (i = 0U; i < US_NUM_CHANNELS; ++i) {
-        dist_snapshot[i] = s_ch[i].dist_mm;
+        dist_snapshot[i] = us_eeruf_get_dist_mm(&s_eeruf, i);
     }
 
     /* Auto-Ceiling Calibration 1.5 s sampling */

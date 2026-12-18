@@ -9,7 +9,7 @@
 #define UI_LCD_ROWS             2U
 #define UI_LCD_COLS             16U
 #define UI_LCD_REFRESH_MS       100U  /* <= 10 Hz refresh cadence */
-#define UI_LCD_MAX_CHARS_PASS   4U    /* Max dirty chars written per main-loop pass */
+#define UI_LCD_MAX_CHARS_PASS   2U    /* Max dirty chars written per main-loop pass (<= 3.2 ms I2C) */
 #define UI_BTN_DEBOUNCE_PRESS   5U    /* 5 ms press debounce */
 #define UI_BTN_DEBOUNCE_RELEASE 20U   /* 20 ms release debounce */
 #define UI_BTN_LONG_PRESS_MS    1500U

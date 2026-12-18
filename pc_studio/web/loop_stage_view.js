@@ -285,9 +285,10 @@
 
       // Determine active hand/baton telemetry
       const active = Boolean(this.pointerActive || liveSensor.active);
+      const liveXNum = Number(liveSensor.x);
       const handX = this.pointerActive
         ? this.pointerX
-        : clamp(Number(liveSensor.x) || 0.5, 0.02, 0.98);
+        : clamp(Number.isFinite(liveXNum) ? liveXNum : 0.5, 0.0, 1.0);
       const handZ = this.pointerActive
         ? this.pointerZ
         : liveSensor.zMm > 0
@@ -295,7 +296,10 @@
         : 200;
 
       // Critically-damped spring interpolation for smooth hand/baton marker
-      const targetX = clamp(handX, 0.02, 0.98);
+      const targetX =
+        !this.pointerActive && playMode === "trajectory"
+          ? 0.08 + clamp(handX, 0, 1) * 0.84
+          : clamp(handX, 0.02, 0.98);
       const targetY = zToNormY(handZ);
       const omega = 22.0;
       const dx = this.dispX - targetX;
@@ -318,7 +322,7 @@
 
       // Compute 6-channel ultrasonic ranges
       let rangesMm;
-      if (isLiveHw && hwPlay && Array.isArray(hwPlay.ranges_mm) && hwPlay.ranges_mm.length === 6) {
+      if (!this.pointerActive && isLiveHw && hwPlay && Array.isArray(hwPlay.ranges_mm) && hwPlay.ranges_mm.length === 6) {
         rangesMm = hwPlay.ranges_mm;
       } else {
         rangesMm = [];

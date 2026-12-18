@@ -63,11 +63,23 @@ static uint32_t          s_song_step_ms = 0U;
 #define DOT_FLIP_HORIZONTAL 1U
 #endif
 
-/* 24x8 Dot-Matrix framebuffer scanned at 3 kHz (125.1 Hz full 3-panel, max 8 LEDs/tick) via TIM5 + SPI2 */
-static volatile uint8_t  s_dot_cols[DOT_NUM_COLS];
+/* 24x8 Dot-Matrix ping-pong framebuffer scanned at 3 kHz (125.1 Hz full 3-panel, max 8 LEDs/tick) via TIM5 + SPI2 */
+static volatile uint8_t  s_dot_bufs[2][DOT_NUM_COLS];
+static volatile uint8_t  s_dot_front = 0U;
 static volatile uint8_t  s_dot_scan_row = 0U;
 static volatile uint8_t  s_dot_scan_panel = 0U;
 static volatile bool     s_dot_all_on = false;
+
+static void dot_fb_commit(const uint8_t src[DOT_NUM_COLS])
+{
+    uint8_t back = (uint8_t)(s_dot_front ^ 1U);
+    uint32_t i;
+    for (i = 0U; i < DOT_NUM_COLS; ++i) {
+        s_dot_bufs[back][i] = (src != NULL) ? src[i] : 0U;
+    }
+    __DMB();
+    s_dot_front = back;
+}
 
 /* ============================================================================
  * 1. Direct CMSIS SPI2 (PB13 SCK, PB15 MOSI, PB12 STCP) -> 74HC595 x 4
@@ -83,6 +95,8 @@ static void dot_spi2_shift4_isr(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3)
         while ((SPI2->SR & SPI_SR_TXE) == 0U) {
         }
         *((volatile uint8_t *)&SPI2->DR) = bytes[i];
+    }
+    while ((SPI2->SR & SPI_SR_TXE) == 0U) {
     }
     while ((SPI2->SR & SPI_SR_BSY) != 0U) {
     }
@@ -111,7 +125,7 @@ static void dot_spi2_init(void)
     gpio.Pin       = DOT_SCK_PIN | DOT_MOSI_PIN;
     gpio.Mode      = GPIO_MODE_AF_PP;
     gpio.Pull      = GPIO_NOPULL;
-    gpio.Speed     = GPIO_SPEED_FREQ_MEDIUM;
+    gpio.Speed     = GPIO_SPEED_FREQ_LOW;
     gpio.Alternate = DOT_SPI_AF;
     HAL_GPIO_Init(GPIOB, &gpio);
 
@@ -120,7 +134,7 @@ static void dot_spi2_init(void)
     gpio.Pin   = DOT_LATCH_PIN;
     gpio.Mode  = GPIO_MODE_OUTPUT_PP;
     gpio.Pull  = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_MEDIUM;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(DOT_LATCH_PORT, &gpio);
 
     /* SPI2 Master, APB1=50 MHz / 32 = 1.5625 MHz (BR=100), 8-bit MSB first, SSM=1, SSI=1 */
@@ -147,6 +161,9 @@ static void dot_spi2_init(void)
 
 static void dot_scan_step_isr(void)
 {
+    const uint8_t row_blank = (DOT_ROW_ACTIVE_HIGH == 0U) ? 0xFFU : 0x00U;
+    const uint8_t col_blank = (DOT_COL_ACTIVE_LOW == 1U) ? 0xFFU : 0x00U;
+    const volatile uint8_t *fb = s_dot_bufs[s_dot_front];
     uint8_t row = s_dot_scan_row;
     uint8_t panel = s_dot_scan_panel;
     uint8_t row_mask = (uint8_t)(1U << row);
@@ -156,6 +173,9 @@ static void dot_scan_step_isr(void)
     uint8_t src_mask = row_mask;
 #endif
     uint8_t col_bytes[3] = { 0U, 0U, 0U };
+
+    /* Brief ALL-OFF blanking dead-time (~20.5 us) eliminates inter-row/inter-panel ghosting */
+    dot_spi2_shift4_isr(row_blank, col_blank, col_blank, col_blank);
 
     if (s_dot_all_on) {
         col_bytes[panel] = 0xFFU;
@@ -167,7 +187,7 @@ static void dot_scan_step_isr(void)
             uint8_t col_idx = (DOT_FLIP_HORIZONTAL == 1U)
                                   ? (uint8_t)((DOT_NUM_COLS - 1U) - (base + bit))
                                   : (uint8_t)(base + bit);
-            if ((s_dot_cols[col_idx] & src_mask) != 0U) {
+            if ((fb[col_idx] & src_mask) != 0U) {
                 mask |= (uint8_t)(1U << bit);
             }
         }
@@ -504,6 +524,7 @@ void stm1_app_init(void)
     cfg.scale_mode = SCALE_MODE_CHROMATIC_GLIDE;
     cfg.octave_shift = 1; /* Default +1 octave for higher passive buzzer SPL */
     theremin_core_init(&s_core, &cfg);
+    (void)hal_lcd_nb_init(&g_hi2c1, &s_lcd);
     dot_spi2_init();
     buzzers_init();
 
@@ -516,7 +537,6 @@ void stm1_app_init(void)
     pkt_ctrl_tx_init(&s_ctrl_i);
     pkt_ctrl_tx_init(&s_ctrl_o);
 
-    (void)hal_lcd_nb_init(&g_hi2c1, &s_lcd);
     hal_log_printf("$BOOT,STM1,nonce=%u,diag=%u,lcd=%u\r\n",
                    (unsigned)nonce, s_diag_mode ? 1U : 0U,
                    hal_lcd_nb_is_online() ? 1U : 0U);
@@ -551,7 +571,7 @@ static void diag_exit(void)
 
     s_diag_mode = false;
     buzzers_apply(zero_hz);
-    memset((void *)s_dot_cols, 0, DOT_NUM_COLS);
+    dot_fb_commit(NULL);
     hal_log_printf("$DIAG,STM1,enter=0\r\n");
 }
 
@@ -598,10 +618,13 @@ static void emit_play_frame(uint32_t now_ms)
         note[3] = '\0';
     }
 
-    for (i = 0U; i < DOT_NUM_COLS; ++i) {
-        uint8_t col = s_dot_cols[i];
-        dot_hex[i * 2U]      = kHex[(col >> 4U) & 0x0FU];
-        dot_hex[i * 2U + 1U] = kHex[col & 0x0FU];
+    {
+        const volatile uint8_t *fb = s_dot_bufs[s_dot_front];
+        for (i = 0U; i < DOT_NUM_COLS; ++i) {
+            uint8_t col = fb[i];
+            dot_hex[i * 2U]      = kHex[(col >> 4U) & 0x0FU];
+            dot_hex[i * 2U + 1U] = kHex[col & 0x0FU];
+        }
     }
     dot_hex[DOT_NUM_COLS * 2U] = '\0';
 
@@ -716,7 +739,7 @@ static void run_hw_diag(uint32_t now_ms,
         if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
             s_last_diag_step_ms = now_ms;
             theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+            dot_fb_commit(dot_buf);
         }
         if (s_diag_mute) {
             detail = (s_diag_sub == 0U) ? "BUZ1 MUTE +DOT  "
@@ -737,7 +760,7 @@ static void run_hw_diag(uint32_t now_ms,
         if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
             s_last_diag_step_ms = now_ms;
             theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+            dot_fb_commit(dot_buf);
         }
         detail = s_diag_mute ? "3-CHORD MUTE+DOT"
                              : ((s_diag_oct_mul > 1U) ? "3-CHORD HI +DOT " : "3-CHORD+DOT     ");
@@ -745,7 +768,7 @@ static void run_hw_diag(uint32_t now_ms,
         if ((uint32_t)(now_ms - s_last_diag_step_ms) >= 20U) {
             s_last_diag_step_ms = now_ms;
             theremin_render_dot24x8(NULL, LINK_STATE_BOOT, now_ms, true, dot_buf);
-            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+            dot_fb_commit(dot_buf);
         }
         detail = "DOT-ONLY (MUTE) ";
     } else {
@@ -763,7 +786,7 @@ static void run_hw_diag(uint32_t now_ms,
 
             theremin_core_step(&s_core, sim_mm, true, &s_out);
             theremin_render_dot24x8(&s_out, LINK_STATE_BOUND_RUN, now_ms, false, dot_buf);
-            memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+            dot_fb_commit(dot_buf);
         }
         if (!s_diag_mute) {
             hz[0] = s_out.voices_hz[0];
@@ -891,7 +914,7 @@ static void run_song_demo(uint32_t now_ms)
 
         theremin_core_step(&s_core, song_mm, true, &s_out);
         theremin_render_dot24x8(&s_out, LINK_STATE_BOUND_RUN, now_ms, false, dot_buf);
-        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        dot_fb_commit(dot_buf);
     }
 
     emit_play_frame(now_ms);
@@ -1174,7 +1197,7 @@ void stm1_app_run(void)
         theremin_render_dot24x8(&s_out,
                                 s_sim_inject ? LINK_STATE_BOUND_RUN : hub_state,
                                 now_ms, false, dot_buf);
-        memcpy((void *)s_dot_cols, dot_buf, DOT_NUM_COLS);
+        dot_fb_commit(dot_buf);
 
         /* Stream SERVO_6CH to STM2-O */
         {

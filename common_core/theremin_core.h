@@ -50,10 +50,16 @@
 #define CORE_SENSOR_X4_MM       324.0f
 #define CORE_SENSOR_X5_MM       405.0f
 #define CORE_ARRAY_SPAN_MM      405.0f
-#define CORE_SENSOR_SPACING_MM  81.0f     /* Mean spacing across 405 mm span */
-#define CORE_PALM_HALF_W_MM     35.0f
-#define CORE_CONE_TAN           0.267949f /* tan(15 deg) */
-#define CORE_MAP_HUBER_DELTA    18.0f
+#define CORE_SENSOR_SPACING_MM   81.0f     /* Mean spacing across 405 mm span */
+#define CORE_PALM_HALF_W_MM      30.0f     /* Balanced for 5 cm rod (25 mm) & 7 cm palm (35 mm) */
+#define CORE_CONE_TAN            0.267949f /* tan(15 deg) */
+#define CORE_MAP_HUBER_DELTA     18.0f
+#define CORE_MAP_FAR_CLUSTER_MM  260.0f    /* Above this depth, strictly <=3 contiguous ch (no a+3 pair) */
+#define CORE_MAP_REL_SIGMA_MM    30.0f
+#define CORE_MAP_NEIGHBOR_GATE_MM 85.0f
+#define CORE_MAP_GN_GATE_MM      45.0f
+#define CORE_MAP_NEG_CONE_MIN_MM 48.0f
+#define CORE_MAP_NEG_CONE_MAX_MM 76.0f
 
 typedef struct {
     float         h_min_mm;

@@ -154,7 +154,7 @@ static void init_i2c1_lcd(void)
     gpio.Pin       = LCD_I2C_SCL_PIN | LCD_I2C_SDA_PIN;
     gpio.Mode      = GPIO_MODE_AF_OD;
     gpio.Pull      = GPIO_PULLUP;
-    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Speed     = GPIO_SPEED_FREQ_LOW;
     gpio.Alternate = LCD_I2C_AF;
     HAL_GPIO_Init(LCD_I2C_SCL_PORT, &gpio);
 

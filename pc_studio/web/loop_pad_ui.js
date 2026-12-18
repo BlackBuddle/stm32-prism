@@ -1276,8 +1276,21 @@
         if (!btn) return;
         e.preventDefault();
         const midi = Number(btn.dataset.midi);
+        const padIdx = Number(btn.dataset.padIdx) || 0;
+        const nx = clamp((padIdx + 0.5) / 12, 0.04, 0.96);
         this._pointerPadMidi = midi;
         this.heldPadMidis.add(midi);
+        this.liveSourceKind = "pad";
+        this.liveSensor = {
+          active: true,
+          midi,
+          midis: Array.from(this.heldPadMidis),
+          note: midiToName(midi),
+          vel: 0.88,
+          zMm: 140,
+          x: nx,
+        };
+        this._updateSensorBarDom();
         this._triggerPadMidi(midi, 0.88);
         btn.classList.add("is-pressed");
       });
@@ -1286,6 +1299,13 @@
         if (this._pointerPadMidi !== null) {
           this.heldPadMidis.delete(this._pointerPadMidi);
           this._pointerPadMidi = null;
+          if (this.liveSourceKind === "pad" && this.heldPadMidis.size === 0) {
+            this.liveSourceKind = "none";
+            this.liveSensor.active = false;
+            this.liveSensor.midi = null;
+            this.liveSensor.midis = [];
+            this._updateSensorBarDom();
+          }
           this._syncRehearsalClock();
         }
         padRow.querySelectorAll(".lp-pad-btn.is-pressed").forEach((b) => b.classList.remove("is-pressed"));
@@ -1356,9 +1376,15 @@
     // ---- Real-Time Ultrasonic Telemetry Bridge from app.js ----
     ingestTelemetry(t) {
       if (!this.tabActive) return;
-      if (this.ribbonActive || (this.stageView && this.stageView.isPointerActive())) return;
+      if (this.ribbonActive || this.liveSourceKind === "pad" || (this.stageView && this.stageView.isPointerActive())) return;
 
-      const isActive = Boolean(t && t.active && t.hz > 40);
+      const isActive = Boolean(
+        t &&
+          t.active &&
+          (t.hz > 40 ||
+            (Array.isArray(t.airHands) && t.airHands.length > 0) ||
+            (typeof t.x === "number" && Number.isFinite(t.x) && t.zMm > 0))
+      );
       if (!isActive) {
         if (this.liveSensor.active && this.liveSourceKind === "hw") {
           this.liveSourceKind = "none";
@@ -1417,6 +1443,7 @@
       const nextSig = baseMidis.join(",");
       const changed = !this.liveSensor.active || prevSig !== nextSig;
 
+      const rawX = Number(t.x);
       this.liveSourceKind = "hw";
       this.liveSensor = {
         active: baseMidis.length > 0,
@@ -1425,7 +1452,7 @@
         note: baseMidis.length > 0 ? baseMidis.map(midiToName).join("+") : "STANDBY",
         vel,
         zMm,
-        x: clamp(Number(t.x) || 0.5, 0, 1),
+        x: clamp(Number.isFinite(rawX) ? rawX : 0.5, 0, 1),
       };
 
       const now = performance.now();
@@ -1463,9 +1490,16 @@
       }
 
       if (d.livePads) {
+        const activeSet = new Set(
+          Array.isArray(s.midis) && s.midis.length > 0
+            ? s.midis
+            : s.midi != null
+            ? [s.midi]
+            : []
+        );
         d.livePads.querySelectorAll(".lp-pad-btn").forEach((btn) => {
           const m = Number(btn.dataset.midi);
-          btn.classList.toggle("is-sensor-hit", Boolean(s.active && s.midi === m));
+          btn.classList.toggle("is-sensor-hit", Boolean(s.active && activeSet.has(m)));
         });
       }
     }

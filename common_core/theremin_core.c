@@ -405,7 +405,7 @@ void theremin_core_step(theremin_state_t *st,
         }
     }
 
-    /* 2. /theory-forge 2D Huber-MAP Gauss-Newton Multilateration + Safe Baseline Fallback */
+    /* 2. /theory-forge Far-Distance Bistatic-Gated 2D Huber-MAP Gauss-Newton + Safe Fallback */
     for (i = 0U; i < CORE_N_CH; ++i) {
         if (st->filt_mm[i] < h_max) {
             st->map_empty_streak[i] = 0U;
@@ -414,157 +414,288 @@ void theremin_core_step(theremin_state_t *st,
         }
     }
 
-    if (i_peak >= 0) {
-        int32_t j0 = (i_peak > 0) ? (i_peak - 1) : 0;
-        int32_t j1 = (i_peak < (int32_t)(CORE_N_CH - 1U)) ? (i_peak + 1) : (int32_t)(CORE_N_CH - 1U);
-        st->coast_frames = 0U;
-        if (i_peak < (int32_t)(CORE_N_CH - 2U) && st->filt_mm[i_peak + 1] <= (d_peak + 8.0f)) {
-            j1 = i_peak + 2;
-        }
-        int32_t j;
-        float w_sum = 0.0f;
-        float x_num = 0.0f;
-        float z_num = 0.0f;
+    {
+        bool usable[CORE_N_CH];
+        bool any_usable = false;
+        bool any_live = false;
+        bool has_ref = st->map_init && isfinite(st->map_x_mm) && isfinite(st->map_z_mm);
+        float x_ref = has_ref ? clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, CORE_ARRAY_SPAN_MM) : 0.0f;
 
-        for (j = j0; j <= j1; ++j) {
-            float dj = st->filt_mm[j];
-            if (dj < h_max) {
-                float prox = h_max - dj;
-                float wj = prox * prox;
-                w_sum += wj;
-                x_num += kSensorXMm[j] * wj;
-                z_num += dj * wj;
+        for (i = 0U; i < CORE_N_CH; ++i) {
+            usable[i] = (st->filt_mm[i] < h_max);
+            if (usable[i]) {
+                any_usable = true;
+                if (st->miss_streak[i] == 0U) {
+                    any_live = true;
+                }
             }
         }
 
-        if (w_sum > 1e-3f) {
-            const float x_span_mm = CORE_ARRAY_SPAN_MM;
-            const float inv_var_d = 1.0f / (8.0f * 8.0f);
-            const float inv_var_px = 1.0f / (26.0f * 26.0f);
-            const float inv_var_pz = 1.0f / (18.0f * 18.0f);
-            const float inv_var_fb = 1.0f / (28.0f * 28.0f);
-            float x_fb_mm = clampf(x_num / w_sum, 0.0f, x_span_mm);
-            float z_fb_mm = clampf(z_num / w_sum, h_min, h_max);
-            float xk, zk;
+        i_peak = -1;
+        d_peak = CORE_EMPTY_MM;
 
-            if (!st->map_init || !isfinite(st->map_x_mm) || !isfinite(st->map_z_mm)) {
-                st->map_x_mm = x_fb_mm;
-                st->map_z_mm = z_fb_mm;
-                st->map_vx_mms = 0.0f;
-                st->map_vz_mms = 0.0f;
-                st->map_init = true;
-                xk = x_fb_mm;
-                zk = z_fb_mm;
-            } else {
-                float x_pred = clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, x_span_mm);
-                float z_pred = clampf(st->map_z_mm + st->map_vz_mms * CORE_DT_S, h_min, h_max);
-                bool solver_ok = true;
-                uint32_t iter;
+        if (any_usable) {
+            uint32_t a;
+            float best_sc = 1e9f;
 
-                xk = x_pred;
-                zk = z_pred;
-                for (iter = 0U; iter < 2U; ++iter) {
-                    float h00 = inv_var_px + inv_var_fb;
-                    float h01 = 0.0f;
-                    float h11 = inv_var_pz;
-                    float g0 = inv_var_px * (xk - x_pred) + inv_var_fb * (xk - x_fb_mm);
-                    float g1 = inv_var_pz * (zk - z_pred);
-                    float det;
+            /* 2a. Distance-first gapped 2-TX far-pair (a, a+3) bistatic shadow masking */
+            for (a = 0U; a < 3U; ++a) {
+                uint32_t b = a + 3U;
+                if (usable[a] && usable[b] && (!usable[a + 1U] || !usable[a + 2U])) {
+                    float da = st->filt_mm[a] + ((any_live && st->miss_streak[a] > 0U) ? (8.0f * (float)st->miss_streak[a]) : 0.0f);
+                    float db = st->filt_mm[b] + ((any_live && st->miss_streak[b] > 0U) ? (8.0f * (float)st->miss_streak[b]) : 0.0f);
+                    if (db > (da + 8.0f)) {
+                        usable[b] = false;
+                    } else if (da > (db + 8.0f)) {
+                        usable[a] = false;
+                    } else if (has_ref) {
+                        if (fabsf(kSensorXMm[a] - x_ref) <= fabsf(kSensorXMm[b] - x_ref)) {
+                            usable[b] = false;
+                        } else {
+                            usable[a] = false;
+                        }
+                    } else {
+                        if (da <= db) {
+                            usable[b] = false;
+                        } else {
+                            usable[a] = false;
+                        }
+                    }
+                }
+            }
 
-                    for (i = 0U; i < CORE_N_CH; ++i) {
-                        float dm = st->filt_mm[i];
-                        if (dm < h_max && dm <= (d_peak + 45.0f)) {
-                            float xi = kSensorXMm[i];
-                            float diff = xk - xi;
-                            float ad = fabsf(diff);
-                            float r_hat, jx, jz, res, ares, wt;
-                            if (ad <= CORE_PALM_HALF_W_MM) {
-                                r_hat = zk;
-                                jx = 0.0f;
-                            } else {
-                                float dx_eff = ad - CORE_PALM_HALF_W_MM;
-                                r_hat = sqrtf(dx_eff * dx_eff + zk * zk);
-                                jx = (dx_eff / r_hat) * ((diff > 0.0f) ? 1.0f : -1.0f);
+            /* 2b. Bounded continuity-anchored peak selection + live neighbor support */
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                float miss_pen;
+                float spat_pen;
+                float nb_bonus;
+                float sc;
+                bool has_nb;
+
+                if (!usable[i]) {
+                    continue;
+                }
+                miss_pen = (any_live && st->miss_streak[i] > 0U) ? (8.0f * (float)st->miss_streak[i]) : 0.0f;
+                if (has_ref) {
+                    float rn = (kSensorXMm[i] - x_ref) / 120.0f;
+                    float sp_raw = 38.0f * rn * rn;
+                    spat_pen = (sp_raw > 42.0f) ? 42.0f : sp_raw;
+                } else {
+                    spat_pen = 0.0f;
+                }
+                has_nb = ((i > 0U && usable[i - 1U] && st->miss_streak[i - 1U] == 0U &&
+                           fabsf(st->filt_mm[i - 1U] - st->filt_mm[i]) <= 45.0f) ||
+                          (i < (CORE_N_CH - 1U) && usable[i + 1U] && st->miss_streak[i + 1U] == 0U &&
+                           fabsf(st->filt_mm[i + 1U] - st->filt_mm[i]) <= 45.0f));
+                nb_bonus = has_nb ? -10.0f : 0.0f;
+                sc = st->filt_mm[i] + miss_pen + spat_pen + nb_bonus;
+                if (sc < best_sc) {
+                    best_sc = sc;
+                    i_peak = (int32_t)i;
+                }
+            }
+        }
+
+        if (i_peak >= 0) {
+            bool in_cl[CORE_N_CH] = { false, false, false, false, false, false };
+            float w_sum = 0.0f;
+            float x_num = 0.0f;
+            float z_num = 0.0f;
+
+            d_peak = st->filt_mm[i_peak];
+            st->coast_frames = 0U;
+
+            /* 2c. Contiguous unimodal local cluster (<=3 at far z >= 260 mm; symmetric 4-ch plateau at < 260 mm) */
+            in_cl[i_peak] = true;
+            if (i_peak > 0 && usable[i_peak - 1] && st->filt_mm[i_peak - 1] <= (d_peak + CORE_MAP_NEIGHBOR_GATE_MM)) {
+                in_cl[i_peak - 1] = true;
+                if (d_peak < CORE_MAP_FAR_CLUSTER_MM && i_peak >= 2 &&
+                    st->filt_mm[i_peak - 1] <= (d_peak + 8.0f) &&
+                    usable[i_peak - 2] &&
+                    st->filt_mm[i_peak - 2] >= (st->filt_mm[i_peak - 1] - 2.0f) &&
+                    st->filt_mm[i_peak - 2] <= (d_peak + CORE_MAP_GN_GATE_MM)) {
+                    in_cl[i_peak - 2] = true;
+                }
+            }
+            if (i_peak < (int32_t)(CORE_N_CH - 1U) && usable[i_peak + 1] &&
+                st->filt_mm[i_peak + 1] <= (d_peak + CORE_MAP_NEIGHBOR_GATE_MM)) {
+                in_cl[i_peak + 1] = true;
+                if (d_peak < CORE_MAP_FAR_CLUSTER_MM && i_peak <= 3 &&
+                    st->filt_mm[i_peak + 1] <= (d_peak + 8.0f) &&
+                    usable[i_peak + 2] &&
+                    st->filt_mm[i_peak + 2] >= (st->filt_mm[i_peak + 1] - 2.0f) &&
+                    st->filt_mm[i_peak + 2] <= (d_peak + CORE_MAP_GN_GATE_MM)) {
+                    in_cl[i_peak + 2] = true;
+                }
+            }
+
+            /* 2d. Z-invariant relative-proximity centroid + mild miss_streak confidence decay */
+            for (i = 0U; i < CORE_N_CH; ++i) {
+                if (in_cl[i]) {
+                    float dj = st->filt_mm[i];
+                    float dd = (dj > d_peak) ? (dj - d_peak) : 0.0f;
+                    float ratio = dd / CORE_MAP_REL_SIGMA_MM;
+                    float w_rel = 1.0f / (1.0f + ratio * ratio);
+                    float w_miss = any_live ? (1.0f / (1.0f + 0.6f * (float)st->miss_streak[i])) : 1.0f;
+                    float wj = w_rel * w_miss;
+                    w_sum += wj;
+                    x_num += kSensorXMm[i] * wj;
+                    z_num += dj * wj;
+                }
+            }
+
+            if (w_sum > 1e-6f) {
+                const float x_span_mm = CORE_ARRAY_SPAN_MM;
+                const float inv_var_d = 1.0f / (8.0f * 8.0f);
+                const float inv_var_px = 1.0f / (22.0f * 22.0f);
+                const float inv_var_pz = 1.0f / (18.0f * 18.0f);
+                const float inv_var_fb = 1.0f / (28.0f * 28.0f);
+                const float inv_var_neg = 1.0f / (28.0f * 28.0f);
+                float x_fb_mm = clampf(x_num / w_sum, 0.0f, x_span_mm);
+                float z_fb_mm = clampf(z_num / w_sum, h_min, h_max);
+                float xk, zk;
+
+                if (!has_ref) {
+                    st->map_x_mm = x_fb_mm;
+                    st->map_z_mm = z_fb_mm;
+                    st->map_vx_mms = 0.0f;
+                    st->map_vz_mms = 0.0f;
+                    st->map_init = true;
+                    xk = x_fb_mm;
+                    zk = z_fb_mm;
+                } else {
+                    float x_pred = x_ref;
+                    float z_pred = clampf(st->map_z_mm + st->map_vz_mms * CORE_DT_S, h_min, h_max);
+                    bool solver_ok = true;
+                    uint32_t iter;
+
+                    xk = x_pred;
+                    zk = z_pred;
+                    for (iter = 0U; iter < 2U; ++iter) {
+                        float h00 = inv_var_px + inv_var_fb;
+                        float h01 = 0.0f;
+                        float h11 = inv_var_pz;
+                        float g0 = inv_var_px * (xk - x_pred) + inv_var_fb * (xk - x_fb_mm);
+                        float g1 = inv_var_pz * (zk - z_pred);
+                        float r_emp;
+                        float det;
+                        int32_t nb_idx[2];
+                        uint32_t k;
+
+                        for (i = 0U; i < CORE_N_CH; ++i) {
+                            if (in_cl[i] && st->filt_mm[i] <= (d_peak + CORE_MAP_GN_GATE_MM)) {
+                                float dm = st->filt_mm[i];
+                                float w_miss = any_live ? (1.0f / (1.0f + 0.6f * (float)st->miss_streak[i])) : 1.0f;
+                                float xi = kSensorXMm[i];
+                                float diff = xk - xi;
+                                float ad = fabsf(diff);
+                                float r_hat, jx, jz, res, ares, wt_h, wt;
+                                if (ad <= CORE_PALM_HALF_W_MM) {
+                                    r_hat = zk;
+                                    jx = 0.0f;
+                                } else {
+                                    float dx_eff = ad - CORE_PALM_HALF_W_MM;
+                                    r_hat = sqrtf(dx_eff * dx_eff + zk * zk);
+                                    jx = (dx_eff / r_hat) * ((diff > 0.0f) ? 1.0f : -1.0f);
+                                }
+                                jz = zk / r_hat;
+                                res = r_hat - dm;
+                                ares = fabsf(res);
+                                wt_h = (ares <= CORE_MAP_HUBER_DELTA)
+                                           ? inv_var_d
+                                           : (inv_var_d * CORE_MAP_HUBER_DELTA / ares);
+                                wt = wt_h * w_miss;
+                                h00 += wt * jx * jx;
+                                h01 += wt * jx * jz;
+                                h11 += wt * jz * jz;
+                                g0 += wt * jx * res;
+                                g1 += wt * jz * res;
                             }
-                            jz = zk / r_hat;
-                            res = r_hat - dm;
-                            ares = fabsf(res);
-                            wt = (ares <= CORE_MAP_HUBER_DELTA)
-                                     ? inv_var_d
-                                     : (inv_var_d * CORE_MAP_HUBER_DELTA / ares);
-                            h00 += wt * jx * jx;
-                            h01 += wt * jx * jz;
-                            h11 += wt * jz * jz;
-                            g0 += wt * jx * res;
-                            g1 += wt * jz * res;
+                        }
+
+                        /* Negative-information empty-cone boundary on confirmed-empty immediate neighbors */
+                        r_emp = clampf(zk * 0.20f + 22.0f, CORE_MAP_NEG_CONE_MIN_MM, CORE_MAP_NEG_CONE_MAX_MM);
+                        nb_idx[0] = i_peak - 1;
+                        nb_idx[1] = i_peak + 1;
+                        for (k = 0U; k < 2U; ++k) {
+                            int32_t nb = nb_idx[k];
+                            if (nb >= 0 && nb < (int32_t)CORE_N_CH && !in_cl[nb] && st->map_empty_streak[nb] >= 4U) {
+                                float sgn = (kSensorXMm[i_peak] > kSensorXMm[nb]) ? 1.0f : -1.0f;
+                                float signed_dist = (xk - kSensorXMm[nb]) * sgn;
+                                if (signed_dist < r_emp) {
+                                    float res_neg = signed_dist - r_emp;
+                                    h00 += inv_var_neg;
+                                    g0 += inv_var_neg * res_neg * sgn;
+                                }
+                            }
+                        }
+
+                        det = h00 * h11 - h01 * h01;
+                        if (!isfinite(det) || det <= 1e-12f) {
+                            solver_ok = false;
+                            break;
+                        }
+                        {
+                            float inv_det = 1.0f / det;
+                            float sx = clampf(-(h11 * g0 - h01 * g1) * inv_det, -32.0f, 32.0f);
+                            float sz = clampf(-(-h01 * g0 + h00 * g1) * inv_det, -35.0f, 35.0f);
+                            xk = clampf(xk + sx, 0.0f, x_span_mm);
+                            zk = clampf(zk + sz, h_min, h_max);
                         }
                     }
 
-                    det = h00 * h11 - h01 * h01;
-                    if (!isfinite(det) || det <= 1e-12f) {
-                        solver_ok = false;
-                        break;
-                    }
-                    {
-                        float inv_det = 1.0f / det;
-                        float sx = clampf(-(h11 * g0 - h01 * g1) * inv_det, -45.0f, 45.0f);
-                        float sz = clampf(-(-h01 * g0 + h00 * g1) * inv_det, -45.0f, 45.0f);
-                        xk = clampf(xk + sx, 0.0f, x_span_mm);
-                        zk = clampf(zk + sz, h_min, h_max);
+                    /* Safe Baseline Fallback circuit-breaker on any numerical anomaly */
+                    if (!solver_ok || !isfinite(xk) || !isfinite(zk)) {
+                        xk = x_fb_mm;
+                        zk = z_fb_mm;
+                        st->map_init = false;
+                        st->map_vx_mms = 0.0f;
+                        st->map_vz_mms = 0.0f;
+                    } else {
+                        float nx_v = 0.65f * st->map_vx_mms + 0.35f * ((xk - st->map_x_mm) / CORE_DT_S);
+                        float nz_v = 0.65f * st->map_vz_mms + 0.35f * ((zk - st->map_z_mm) / CORE_DT_S);
+                        st->map_vx_mms = clampf(nx_v, -600.0f, 600.0f);
+                        st->map_vz_mms = clampf(nz_v, -600.0f, 600.0f);
+                        st->map_x_mm = xk;
+                        st->map_z_mm = zk;
                     }
                 }
 
-                /* Safe Baseline Fallback circuit-breaker on any numerical anomaly */
-                if (!solver_ok || !isfinite(xk) || !isfinite(zk)) {
-                    xk = x_fb_mm;
-                    zk = z_fb_mm;
-                    st->map_init = false;
-                    st->map_vx_mms = 0.0f;
-                    st->map_vz_mms = 0.0f;
-                } else {
-                    float nx_v = 0.65f * st->map_vx_mms + 0.35f * ((xk - st->map_x_mm) / CORE_DT_S);
-                    float nz_v = 0.65f * st->map_vz_mms + 0.35f * ((zk - st->map_z_mm) / CORE_DT_S);
-                    st->map_vx_mms = clampf(nx_v, -650.0f, 650.0f);
-                    st->map_vz_mms = clampf(nz_v, -650.0f, 650.0f);
-                    st->map_x_mm = xk;
-                    st->map_z_mm = zk;
+                {
+                    float x_sens = clampf((xk / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
+                    float x_prev = st->euro_x.x_prev;
+                    bool x_was_init = st->euro_x.initialized;
+                    float x_out = (x_was_init && fabsf(x_sens - x_prev) < CORE_X_DEADBAND) ? x_prev : x_sens;
+                    st->euro_x.x_prev = x_out;
+                    st->euro_x.initialized = true;
+                    st->euro_z.x_prev = zk;
+                    st->euro_z.initialized = true;
+
+                    out->active_hands = 1U;
+                    out->hand[0].active = true;
+                    out->hand[0].x_pos = x_out;
+                    out->hand[0].d_min_mm = zk;
+                    out->hand[0].weight = w_sum;
                 }
             }
+        } else if (armed && st->map_init && fabsf(st->map_vx_mms) > 90.0f &&
+                   st->coast_frames < CORE_COAST_MAX_FRAMES) {
+            float x_sens;
+            st->map_x_mm = clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, CORE_ARRAY_SPAN_MM);
+            st->map_vx_mms *= 0.85f;
+            st->coast_frames++;
+            x_sens = clampf((st->map_x_mm / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
+            st->euro_x.x_prev = x_sens;
+            st->euro_x.initialized = true;
+            st->euro_z.x_prev = st->map_z_mm;
+            st->euro_z.initialized = true;
 
-            {
-                float x_sens = clampf((xk / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
-                float x_prev = st->euro_x.x_prev;
-                bool x_was_init = st->euro_x.initialized;
-                float x_out = (x_was_init && fabsf(x_sens - x_prev) < CORE_X_DEADBAND) ? x_prev : x_sens;
-                st->euro_x.x_prev = x_out;
-                st->euro_x.initialized = true;
-                st->euro_z.x_prev = zk;
-                st->euro_z.initialized = true;
-
-                out->active_hands = 1U;
-                out->hand[0].active = true;
-                out->hand[0].x_pos = x_out;
-                out->hand[0].d_min_mm = zk;
-                out->hand[0].weight = w_sum;
-            }
+            out->active_hands = 1U;
+            out->hand[0].active = true;
+            out->hand[0].x_pos = x_sens;
+            out->hand[0].d_min_mm = st->map_z_mm;
+            out->hand[0].weight = 100.0f;
         }
-    } else if (armed && st->map_init && fabsf(st->map_vx_mms) > 60.0f &&
-               st->coast_frames < CORE_COAST_MAX_FRAMES) {
-        float x_sens;
-        st->map_x_mm = clampf(st->map_x_mm + st->map_vx_mms * CORE_DT_S, 0.0f, CORE_ARRAY_SPAN_MM);
-        st->map_vx_mms *= 0.85f;
-        st->coast_frames++;
-        x_sens = clampf((st->map_x_mm / CORE_ARRAY_SPAN_MM) * 5.0f, 0.0f, 5.0f);
-        st->euro_x.x_prev = x_sens;
-        st->euro_x.initialized = true;
-        st->euro_z.x_prev = st->map_z_mm;
-        st->euro_z.initialized = true;
-
-        out->active_hands = 1U;
-        out->hand[0].active = true;
-        out->hand[0].x_pos = x_sens;
-        out->hand[0].d_min_mm = st->map_z_mm;
-        out->hand[0].weight = 100.0f;
     }
 
     /* 3. Horizontal X -> Pitch Mapping (Fail-Closed mute when !armed or hand absent) */

@@ -56,9 +56,11 @@ typedef enum {
 #define US_IC_ARR                   65535U
 #define US_IC_FILTER                4U      /* Digital EMI glitch filter */
 #define US_TDM_SLOTS                3U      /* Far-pair 2-TX ({0,3}, {1,4}, {2,5}) across 24.3-24.8 cm */
-#define US_TDM_SLOT_MS              7U      /* 7 ms * 3 = 21 ms full 6-ch cycle = 47.6 Hz/ch */
+#define US_TDM_SLOT_MS              11U     /* C2 EERUF nominal/fallback mean slot (11 ms * 3 = 33 ms -> ~30.3 Hz/ch) */
+#define US_EERUF_STAGGER_LEN        5U      /* Coprime P=5 stagger table [7, 11, 15, 9, 13] ms (gcd(5,3)=1) */
 #define US_ECHO_BUSY_MAX_EXTRA_MS   1U      /* Echo-Busy interlock grace */
-#define US_ECHO_TIMEOUT_MS          6U      /* Hard echo timeout (< US_TDM_SLOT_MS) -> EMPTY_MM */
+#define US_ECHO_TIMEOUT_MS          6U      /* Hard echo timeout (< min stagger 7 ms) -> EMPTY_MM */
+#define US_NO_RISE_HOLD_MAX         2U      /* Verified-only hold across <=2 no-rise skips (<=110 ms); fail-closed <=120 ms */
 #define US_TRIG_PULSE_US            10U
 
 /* Buzzer PWM timer base (1 MHz tick -> ARR = (1000000 / freq) - 1) */

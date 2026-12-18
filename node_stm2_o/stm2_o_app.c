@@ -82,7 +82,7 @@ static void servo_hw_init(void)
     gpio.Pin       = SRV_0_PIN | SRV_1_PIN | SRV_2_PIN | SRV_3_PIN;
     gpio.Mode      = GPIO_MODE_AF_PP;
     gpio.Pull      = GPIO_NOPULL;
-    gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
+    gpio.Speed     = GPIO_SPEED_FREQ_LOW;
     gpio.Alternate = SRV_TIM3_AF;
     HAL_GPIO_Init(SRV_TIM3_PORT, &gpio);
 
@@ -90,7 +90,7 @@ static void servo_hw_init(void)
     gpio.Pin       = SRV_4_PIN | SRV_5_PIN;
     gpio.Mode      = GPIO_MODE_AF_PP;
     gpio.Pull      = GPIO_NOPULL;
-    gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
+    gpio.Speed     = GPIO_SPEED_FREQ_LOW;
     gpio.Alternate = SRV_TIM4_AF;
     HAL_GPIO_Init(SRV_TIM4_PORT, &gpio);
 
